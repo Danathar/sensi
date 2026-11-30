@@ -1458,6 +1458,29 @@ def test_a_quote_or_backslash_in_a_comment_hides_no_line(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        # Bash reads a backtick body on its own, so a comment in it ends at
+        # the closing backtick and the write after the semicolon runs.
+        "echo `true #`; git log --output=x -1",
+        "echo `true # a b`; git log --output=x -1",
+        # A `#` after a blank inside `${...}` is a pattern, not a comment.
+        "x=1; echo ${x# #}; git log --output=cosign.pub -1",
+        "x=1; echo ${x:-${x# #}}; git log --output=cosign.pub -1",
+        # Inside `((...))` a `#` is no comment either.
+        "((#)); git log --output=x -1",
+        "((true #)); git log --output=x -1",
+        "(( (1) # ))\ngit log --output=x -1",
+    ],
+)
+def test_a_hash_that_is_no_comment_hides_no_command(command: str) -> None:
+    """A `#` inside backticks, `${...}` or `((...))` does not drop the rest."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "git log -1 # it's the last one",
         'git log -1 "it\'s # x"',
         # A closing quote ends the string, and an escaped one does not.
@@ -3396,6 +3419,27 @@ _CORPUS: tuple[_Row, ...] = (
         _REFUSED,
         "the walk steps over -u's value and still finds --chdir, and a folder "
         "inside the checkout is refused too",
+    ),
+    _Row(
+        "environment",
+        "env -C /tmp sh -c 'git diff -- x .env'",
+        _REFUSED,
+        "env starts sh in /tmp, and the git it runs there is outside any "
+        "repository, so it falls back to --no-index and prints /tmp/.env; the "
+        "string is read from the checkout, where both operands look like its "
+        "own files",
+    ),
+    _Row(
+        "environment",
+        "env --chdir=/tmp bash -c 'git log -1'",
+        _REFUSED,
+        "the long option reaches a command line handed to a shell as well",
+    ),
+    _Row(
+        "environment",
+        "env sh -c 'git log -1'",
+        _ALLOWED,
+        "a command line handed to a shell with no folder option moves nothing",
     ),
     _Row(
         "environment",
