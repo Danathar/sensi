@@ -166,6 +166,82 @@ def test_stdin_that_is_not_json_passes() -> None:
     assert completed.returncode == 0
 
 
+def test_a_command_that_is_not_a_string_passes() -> None:
+    """A payload whose command is not text is not a shell command; fail open."""
+
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": 123}})
+    completed = _run(payload)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stderr == ""
+
+
+# --------------------------------------------------------------------------
+# Started outside the checkout.
+# --------------------------------------------------------------------------
+
+
+def _run_from(cwd: Path, command: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(_HOOK)],
+        input=_payload(command),
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_a_path_is_judged_against_the_checkout_from_outside_it(
+    tmp_path: Path,
+) -> None:
+    """Started outside the checkout, a relative path still names a checkout file.
+
+    The hook resolves every path against the checkout, not the directory it
+    was started in, so its verdict does not change with where it runs. From
+    a scratch directory `README.md` is still the checkout's README, which
+    `git diff -- README.md` may name; resolved against the scratch directory
+    it would look outside the repository and be refused.
+    """
+
+    completed = _run_from(tmp_path, "git diff -- README.md")
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stderr == ""
+
+
+def test_a_denied_directory_on_stdin_is_refused_from_outside_the_checkout(
+    tmp_path: Path,
+) -> None:
+    """`config/` is withheld by where it resolves, wherever the hook runs.
+
+    `config/configuration.yaml` carries no denied name; only resolving it
+    against the checkout puts it under the withheld `config/` directory.
+    Resolved against a scratch directory it would pass.
+    """
+
+    completed = _run_from(tmp_path, "git log --stdin <config/configuration.yaml")
+    assert completed.returncode == 2, "the withheld directory was let through"
+    assert "<config/configuration.yaml" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "fragment"),
+    [
+        # A path with a NUL in it cannot be resolved. Each check that meets
+        # one refuses it rather than crash, since a crash exits 1 and lets the
+        # call run. The fragment pins which check refused, so one check
+        # covering for another that broke still fails here.
+        ("git diff -- a\x00b", "points outside the repository"),
+        ("cd a\x00b && git diff HEAD", "may leave the checkout"),
+    ],
+)
+def test_a_path_with_a_nul_byte_is_refused(command: str, fragment: str) -> None:
+    """A path no file can have is refused, not resolved."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, completed.stderr
+    assert fragment in completed.stderr
+
+
 # --------------------------------------------------------------------------
 # What is refused, and the spelling each case covers.
 # --------------------------------------------------------------------------
