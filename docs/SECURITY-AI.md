@@ -181,7 +181,8 @@ supply-chain concern.
   followed, so `cd tests && git log -1` passes. `env -C DIR` and
   `env --chdir=DIR` start git in another folder the same way and are refused
   in front of git whatever the folder, since the attached spellings leave no
-  path for the hook to read. A shell keyword in front of a command (`if`,
+  path for the hook to read, and so are they in front of a shell handed a
+  command line that names git (`env -C /tmp sh -c 'git diff -- x .env'`). A shell keyword in front of a command (`if`,
   `then`, `else`, `do`, `while`, `!`, `{`) is not its name: in `if true; then
   HOME=planted; git diff; fi` the hook reads the assignment, the `unset` or
   the `cd` after the keyword as it would without one. The same holds for
@@ -191,7 +192,9 @@ supply-chain concern.
   Inside a comment a quote opens nothing and a backslash joins no line, and
   in a here-document body a quote or a `#` is text too, so an apostrophe
   there (`# it's`, or `it's` between `<<EOF` and `EOF`) does not hide the
-  next line from the hook. The hook cuts each here-document body out before
+  next line from the hook. A `#` is no comment inside `${...}`, inside
+  `((...))`, and a comment in backticks ends at the closing backtick, so
+  none of them hides the command after it. The hook cuts each here-document body out before
   it reads the command. A body whose delimiter is unquoted and that holds a
   `$(...)` or a backtick, which bash runs, is refused, and so is a `<<` in a
   string that also holds arithmetic or a `${`, where it may be a shift.

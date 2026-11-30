@@ -973,6 +973,12 @@ def _strip_comments(command: str) -> str:
     last = "\n"
     index = 0
     length = len(command)
+    # Where a `#` is no comment although a blank stands before it: inside a
+    # `${...}` (a pattern, `${x# #}`) and inside `((...))` arithmetic. Inside
+    # backticks a comment ends at the closing backtick, not at the newline.
+    braces = 0
+    arithmetic = 0
+    backticks = False
     while index < length:
         char = command[index]
         if quote:
@@ -988,10 +994,31 @@ def _strip_comments(command: str) -> str:
                 last = "\\"
             index += 2
             continue
-        if char == "#" and last in _COMMENT_AFTER:
+        if char == "#" and last in _COMMENT_AFTER and not (braces or arithmetic):
             end = command.find("\n", index)
+            tick = command.find("`", index) if backticks else -1
+            if tick != -1 and (end == -1 or tick < end):
+                end = tick
             index = length if end == -1 else end
             continue
+        if char == "$" and command.startswith("{", index + 1):
+            braces += 1
+            kept.append("${")
+            last = "{"
+            index += 2
+            continue
+        if command.startswith("((", index) and not arithmetic:
+            arithmetic = 2
+            kept.append("((")
+            last = "("
+            index += 2
+            continue
+        if arithmetic and char in "()":
+            arithmetic += 1 if char == "(" else -1
+        if braces and char == "}":
+            braces -= 1
+        if char == "`":
+            backticks = not backticks
         if char == "$" and command.startswith("'", index + 1):
             end = _ansi_c_end(command, index + 2)
             stop = length if end is None else end + 1
@@ -1964,21 +1991,42 @@ def _env_changes_directory(segment: list[str]) -> str | None:
     word after it is read (`git log -S env -C` names no wrapper). Every word
     between `env` and the git word is read, an option's value
     included, so `env -u -C git log` is over-refused; that is the cheap side.
+    A command line handed to a shell (`env -C /tmp sh -c 'git diff -- x .env'`)
+    is the same reach: git starts in the other folder inside the string, and
+    the string is read on its own, from the checkout. A word that holds a
+    command line ends the walk like the git word does.
     """
 
     for index, word in enumerate(segment):
-        if _wrapper_name(word) != "env" or not _runs_git(segment[index + 1 :]):
+        rest = segment[index + 1 :]
+        if _wrapper_name(word) != "env" or not (
+            _runs_git(rest) or any(_command_strings(option) for option in rest)
+        ):
             continue
-        for option in segment[index + 1 :]:
-            if _is_named(option, "git"):
-                break
+        for option in rest:
             name = option.partition("=")[0]
             if name.startswith("--"):
                 if len(name) > 2 and "--chdir".startswith(name):
                     return option
             elif name.startswith("-") and "C" in name:
                 return option
+            if _is_named(option, "git") or _command_strings(option):
+                break
     return None
+
+
+def _chdir_refusal(chdir: str) -> str:
+    """Return the reason `env` with the folder option `chdir` is refused."""
+
+    return (
+        f"Blocked: `env {chdir}` starts git in another folder, and every "
+        "path this hook checks is resolved inside the checkout. `env "
+        "--chdir=.. git diff -- repo/README.md repo/.env` names two "
+        "files that look like the repository's, while git, run outside "
+        "any repository, falls back to --no-index and prints .env. It "
+        "is the `cd` refused here, spelled as an env option. Run git "
+        "from the checkout without it."
+    )
 
 
 def _exec_clears_settings(arguments: list[str]) -> str | None:
@@ -2845,6 +2893,11 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             moved = True
             here = _directory_after(segment, here, cdpath)
         if not _runs_git(segment):
+            # `env -C /tmp sh -c 'git diff -- x .env'` runs no git word here.
+            chdir = _env_changes_directory(segment)
+            if chdir is not None:
+                print(_chdir_refusal(chdir), file=sys.stderr)
+                return 2
             prefix = _gated_prefix(segment)
             if prefix and (
                 any(word.startswith(_PROCESS_SUBSTITUTION) for word in segment)
@@ -3029,16 +3082,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             return 2
         chdir = _env_changes_directory(segment)
         if chdir is not None:
-            print(
-                f"Blocked: `env {chdir}` starts git in another folder, and every "
-                "path this hook checks is resolved inside the checkout. `env "
-                "--chdir=.. git diff -- repo/README.md repo/.env` names two "
-                "files that look like the repository's, while git, run outside "
-                "any repository, falls back to --no-index and prints .env. It "
-                "is the `cd` refused here, spelled as an env option. Run git "
-                "from the checkout without it.",
-                file=sys.stderr,
-            )
+            print(_chdir_refusal(chdir), file=sys.stderr)
             return 2
         start_point = _checkout_moves_the_tree(_command_words(segment)[0])
         if start_point is not None:
