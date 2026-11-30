@@ -27,7 +27,7 @@ _HOOK = _ROOT / ".claude" / "hooks" / "gate-git-file-arguments.py"
 
 # Statements of the hook no test reaches. Lower it when tests improve; never
 # raise it to make a change pass - add the test the new statement needs.
-_UNREACHED_CEILING = 20
+_UNREACHED_CEILING = 13
 
 
 def _hook_tests() -> list[str]:
