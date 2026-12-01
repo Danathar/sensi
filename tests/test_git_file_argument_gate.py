@@ -1481,6 +1481,70 @@ def test_a_hash_that_is_no_comment_hides_no_command(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        # A comment in backticks ends at the closing backtick even when a
+        # newline follows later; the command between them still runs.
+        "echo `true #`; git log --output=x -1\necho hi",
+        # A newline before the closing backtick ends the comment there, and
+        # the line after it runs inside the backticks.
+        "echo `true # x\ngit log --output=x -1`",
+        # The `((` that opens arithmetic counts as two parentheses, and one
+        # inside it opens no second arithmetic: the `#` is still inside.
+        "(( ( ((1)) # ) )); git log --output=x -1",
+        "(( (1)) # )); git log --output=x -1",
+    ],
+)
+def test_a_hash_inside_backticks_or_arithmetic_ends_where_bash_ends_it(
+    command: str,
+) -> None:
+    """The comment stops at the right character, so the git after it is read."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Once the `${...}`, `((...))` or backticks close, a `#` after a
+        # blank is a comment again, and what it holds never runs.
+        "echo ${HOME} # git log --output=x",
+        "((1)); git log -1 # --output=x",
+        "(( (1) )); git log -1 # --output=x",
+        "(()); git log -1 # --output=x",
+        "git log -1 # see `--output=x`",
+        # A `)` or `}` that closes no `((` or `${` changes no count.
+        "case x in x) ;; esac; git log -1 # --output=x",
+        "{ :; } # git log --output=x",
+        # bash rejects `${}`, but the walk must still close the brace it opened.
+        "echo ${} # git log --output=x",
+    ],
+)
+def test_a_hash_after_a_closed_expansion_is_a_comment_again(command: str) -> None:
+    """The counts return to zero, so a comment is not read as part of the command."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_env_folder_option_refusal_says_why() -> None:
+    """The refusal for `env -C` names the reach, not an empty reason."""
+
+    completed = _run(_payload("env -C /tmp git log -1"))
+    assert completed.returncode == 2
+    assert "env -C" in completed.stderr
+    assert "starts git in another folder" in completed.stderr
+
+
+def test_env_walk_stops_at_a_command_line_handed_to_a_shell() -> None:
+    """A `-C` after the shell's command string is the shell's `$0`, not env's."""
+
+    completed = _run(_payload("env sh -c 'git log -1' -C"))
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "git log -1 # it's the last one",
         'git log -1 "it\'s # x"',
         # A closing quote ends the string, and an escaped one does not.
