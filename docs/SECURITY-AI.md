@@ -176,13 +176,22 @@ supply-chain concern.
   that look like the repository's, while git, run outside any repository,
   falls back to plain-file mode and prints the .env file in /tmp. After a
   `cd`, `pushd` or `popd` that may leave the checkout, a later git, gh,
-  python3 or ruff command in the same string is refused. Only a `cd` or `pushd` into a
+  python3 or ruff command in the same string is refused, and so is one handed
+  to a shell or `eval` as a command line (`cd /tmp && sh -c 'git diff -- x
+  .env'`). Only a `cd` or `pushd` into a
   directory of the checkout named literally, with no `..` and no CDPATH, is
-  followed, so `cd tests && git log -1` passes. `env -C DIR` and
+  followed, so `cd tests && git log -1` and `cd tests && sh -c 'git log -1'`
+  pass. A relative `cd` that follows any command other than a `cd` or a plain
+  `git status`, `diff`, `log` or `show` is not followed either, because that
+  command may have made the link the `cd` enters (`ln -s / t && cd t && git
+  diff -- x .env`). `env -C DIR` and
   `env --chdir=DIR` start git in another folder the same way and are refused
   in front of git whatever the folder, since the attached spellings leave no
   path for the hook to read, and so are they in front of a shell handed a
-  command line that names git (`env -C /tmp sh -c 'git diff -- x .env'`). A shell keyword in front of a command (`if`,
+  command line that names git (`env -C /tmp sh -c 'git diff -- x .env'`).
+  `unshare -w DIR`, `-R DIR`, `--wd=DIR`, `--root=DIR` and any unique prefix
+  of those long options (`--r=DIR` is `--root=DIR`) are refused the same
+  way. A shell keyword in front of a command (`if`,
   `then`, `else`, `do`, `while`, `!`, `{`) is not its name: in `if true; then
   HOME=planted; git diff; fi` the hook reads the assignment, the `unset` or
   the `cd` after the keyword as it would without one. The same holds for

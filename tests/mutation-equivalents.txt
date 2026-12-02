@@ -375,3 +375,9 @@ line: 1588
 original: index += 1  # the NAME bash takes only before a compound command
 mutant: index += 2  # the NAME bash takes only before a compound command
 reason: equivalent; the step runs only when the next word is `{`, which the following pass steps over as a leading reserved word anyway
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 2062
+original: rest = segment[index + 1 :]
+mutant: rest = segment[index + 0 :]
+reason: equivalent; the extra word is unshare itself, which is not git, holds no command string and starts with neither - nor --, so the checks and the option walk read nothing from it
