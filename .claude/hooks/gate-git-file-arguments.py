@@ -1485,7 +1485,7 @@ def _changes_directory(segment: list[str]) -> bool:
 
 
 def _directory_after(
-    segment: list[str], here: Path | None, cdpath: bool, changed: bool = False
+    segment: list[str], here: Path | None, cdpath: bool, changed: bool
 ) -> Path | None:
     """Return where the `cd`, `pushd` or `popd` in `segment` leaves the shell.
 
@@ -1529,15 +1529,15 @@ def _directory_after(
 def _ran_another_command(segment: list[str]) -> bool:
     """Whether `segment` runs a command that could make or move a directory entry.
 
-    A `cd`, `pushd` or `popd` does not, and neither does a plain `git status`,
-    `git diff`, `git log` or `git show`: the set of commands that can make a
+    A plain `git status`, `git diff`, `git log` or `git show` does not (a `cd`,
+    `pushd` or `popd` is read before this is asked, and does not either): the set of commands that can make a
     link (`ln -s`, `mv`, `cp -s`, `tar`, `rsync`, `git checkout` of a committed
     link, any interpreter) is open-ended, so every other command counts. A
     segment with no command word (a bare assignment) runs nothing.
     """
 
     words, wrappers, _assigned = _command_words(segment)
-    if not words or words[0] in {"cd", "pushd", "popd"}:
+    if not words:
         return False
     return bool(wrappers) or not (
         words[0] == "git" and words[1:2] in (["status"], ["diff"], ["log"], ["show"])

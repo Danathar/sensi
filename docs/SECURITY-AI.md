@@ -190,7 +190,7 @@ supply-chain concern.
   path for the hook to read, and so are they in front of a shell handed a
   command line that names git (`env -C /tmp sh -c 'git diff -- x .env'`).
   `unshare -w DIR`, `-R DIR`, `--wd=DIR`, `--root=DIR` and any unique prefix
-  of those long options (`--r=/tmp` is `--root=/tmp`) are refused the same
+  of those long options (`--r=DIR` is `--root=DIR`) are refused the same
   way. A shell keyword in front of a command (`if`,
   `then`, `else`, `do`, `while`, `!`, `{`) is not its name: in `if true; then
   HOME=planted; git diff; fi` the hook reads the assignment, the `unset` or

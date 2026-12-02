@@ -1657,6 +1657,19 @@ def test_unshare_that_starts_git_in_another_folder_is_refused(command: str) -> N
         "unshare -r git log -1",
         "unshare --map-root-user git status",
         "unshare -r sh -c 'echo hi'",
+        # `--` ends the options: it is not a prefix of `--wd` or `--root`.
+        "unshare -- git log -1",
+        # A word that is no option is not read, whatever letters it holds.
+        "unshare -r newroot git log -1",
+        # After git, or after a command line, the words are not unshare's.
+        "unshare -r git diff -w",
+        "unshare -r sh -c 'git log -1' -w",
+        # unshare with no git and no command line moves nothing git can see.
+        "unshare -w /tmp ls",
+        # Only an unshare word is read, not the words of another command.
+        "echo --wd=/tmp x",
+        "ls --root=/tmp",
+        "echo --wd=/tmp git status",
     ],
 )
 def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
@@ -1731,6 +1744,51 @@ def test_a_cd_inside_the_checkout_is_followed(command: str) -> None:
 
     completed = _run(_payload(command))
     assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Only the checkout's own root, written as an absolute path, is still
+        # followed once another command has run.
+        f"mkdir t && cd {_ROOT} && git log -1",
+        # A bare assignment runs nothing, so it does not count as a command.
+        "FOO=1; cd tests && git log -1",
+        # A plain git read, however many words follow it, does not either.
+        "git log -1 && cd tests && git log -1",
+    ],
+)
+def test_a_cd_after_a_harmless_segment_is_still_followed(command: str) -> None:
+    """Only a segment that may have made a link stops a later `cd` being read."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A relative operand, even one that resolves to the root, is not read.
+        "mkdir t && cd . && git log -1",
+        # An absolute operand is followed only when it is the root itself.
+        f"mkdir t && cd {_ROOT}/tests && git log -1",
+        # A word that only looks like `cd` or like a plain git read.
+        "echo cd && cd tests && git log -1",
+        "echo status && cd tests && git log -1",
+        "git checkout main && cd tests && git log -1",
+        # A wrapper in front of a plain git read may run anything.
+        "time git status && cd tests && git log -1",
+        "command git status && cd tests && git log -1",
+    ],
+)
+def test_a_cd_after_a_command_that_may_make_a_link_is_not_followed(
+    command: str,
+) -> None:
+    """A relative `cd` after any other command cannot be judged on disk."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "may leave the checkout" in completed.stderr
 
 
 def test_a_cd_is_not_followed_while_the_session_sets_cdpath() -> None:
