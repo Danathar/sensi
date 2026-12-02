@@ -200,7 +200,9 @@ Each rests on a documented property of the permission matcher, not on a guess:
   the `safe.bareRepository=explicit` the settings env sets, which is the
   ruling on atomic-image-builder#772 that #699 applied to `-c safe.*`.
   `env -C DIR` / `--chdir=DIR` in front of git is refused as the `cd` it is
-  (`_env_changes_directory`), whatever the folder.
+  (`_env_changes_directory`), whatever the folder, and so is `unshare -w DIR`
+  / `-R DIR` / `--wd=DIR` / `--root=DIR` and any unique prefix of those long
+  options (`_unshare_changes_directory`).
 * git's own global options - `git -c diff.external=prog diff`,
   `--config-env`, `--exec-path` - which do reach git and do load a program.
   `Bash(git diff:*)` is `Bash(git diff *)`: the space is part of the rule, so
@@ -1483,7 +1485,7 @@ def _changes_directory(segment: list[str]) -> bool:
 
 
 def _directory_after(
-    segment: list[str], here: Path | None, cdpath: bool
+    segment: list[str], here: Path | None, cdpath: bool, changed: bool = False
 ) -> Path | None:
     """Return where the `cd`, `pushd` or `popd` in `segment` leaves the shell.
 
@@ -1495,6 +1497,13 @@ def _directory_after(
     followed: no operand (HOME), `-` (OLDPWD), `~`, `+N` and options, a word
     bash expands, any `popd` with no operand, and a relative name while
     CDPATH is set or named in the string all count as leaving.
+
+    `changed` is whether a command other than a `cd` or a plain git read ran
+    earlier in the string. This reads the disk before any of the string has
+    run, so `ln -s / t && cd t` finds no `t` and sees a folder of the checkout,
+    while bash follows the link `ln` has just made to /. Once something has
+    run, a relative operand counts as leaving; only the checkout's own root,
+    written as an absolute path, still stays inside (Danathar/atomic-image-builder#946).
     """
 
     words = _command_words(segment)[0]
@@ -1512,7 +1521,27 @@ def _directory_after(
         resolved = (here / target).resolve()
     except (ValueError, RuntimeError):
         return None
+    if changed and not (PurePosixPath(target).is_absolute() and resolved == _REPO):
+        return None
     return resolved if resolved.is_relative_to(_REPO) else None
+
+
+def _ran_another_command(segment: list[str]) -> bool:
+    """Whether `segment` runs a command that could make or move a directory entry.
+
+    A `cd`, `pushd` or `popd` does not, and neither does a plain `git status`,
+    `git diff`, `git log` or `git show`: the set of commands that can make a
+    link (`ln -s`, `mv`, `cp -s`, `tar`, `rsync`, `git checkout` of a committed
+    link, any interpreter) is open-ended, so every other command counts. A
+    segment with no command word (a bare assignment) runs nothing.
+    """
+
+    words, wrappers, _assigned = _command_words(segment)
+    if not words or words[0] in {"cd", "pushd", "popd"}:
+        return False
+    return bool(wrappers) or not (
+        words[0] == "git" and words[1:2] in (["status"], ["diff"], ["log"], ["show"])
+    )
 
 
 def _is_outside_repo(word: str) -> bool:
@@ -2015,17 +2044,51 @@ def _env_changes_directory(segment: list[str]) -> str | None:
     return None
 
 
-def _chdir_refusal(chdir: str) -> str:
-    """Return the reason `env` with the folder option `chdir` is refused."""
+def _unshare_changes_directory(segment: list[str]) -> str | None:
+    """Return the `unshare` folder option that starts git in another folder.
+
+    `unshare -w DIR` (`--wd=DIR`) starts the command in DIR, and `-R DIR`
+    (`--root=DIR`) makes DIR its root and its starting folder, which is the
+    `cd` refused above in unshare's spelling. unshare takes any unique prefix
+    of a long option, so `--r=/tmp` is `--root=/tmp` and `--w=/tmp` is
+    `--wd=/tmp`, and every prefix is read. The path checks below do not see
+    the folder: an attached value is part of an option word they skip. Only
+    an `unshare` with a git word or a command line after it is read, and
+    every word between is read, an option's value included, so over-refusing
+    is the cheap side. `-r` is `--map-root-user`, which moves nothing.
+    """
+
+    for index, word in enumerate(segment):
+        rest = segment[index + 1 :]
+        if _wrapper_name(word) != "unshare" or not (
+            _runs_git(rest) or any(_command_strings(option) for option in rest)
+        ):
+            continue
+        for option in rest:
+            name = option.partition("=")[0]
+            if name.startswith("--"):
+                if len(name) > 2 and (
+                    "--wd".startswith(name) or "--root".startswith(name)
+                ):
+                    return option
+            elif name.startswith("-") and ("w" in name or "R" in name):
+                return option
+            if _is_named(option, "git") or _command_strings(option):
+                break
+    return None
+
+
+def _chdir_refusal(chdir: str, program: str = "env") -> str:
+    """Return the reason `program` with the folder option `chdir` is refused."""
 
     return (
-        f"Blocked: `env {chdir}` starts git in another folder, and every "
+        f"Blocked: `{program} {chdir}` starts git in another folder, and every "
         "path this hook checks is resolved inside the checkout. `env "
         "--chdir=.. git diff -- repo/README.md repo/.env` names two "
         "files that look like the repository's, while git, run outside "
         "any repository, falls back to --no-index and prints .env. It "
-        "is the `cd` refused here, spelled as an env option. Run git "
-        "from the checkout without it."
+        f"is the `cd` refused here, spelled as an option of {program}. Run "
+        "git from the checkout without it."
     )
 
 
@@ -2740,6 +2803,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # checkout (`_directory_after`). Nothing brings it back.
     here: Path | None = Path.cwd() if Path.cwd().is_relative_to(_REPO) else _REPO
     cdpath = "CDPATH" in command or "CDPATH" in os.environ
+    # Whether a command that may have made a link ran earlier in the string
+    # (`_ran_another_command`): a `cd` after it cannot be followed on disk.
+    changed = False
     # The system's copies of the wrappers, where they lead a command. bash
     # runs them and git never receives them, so the operand scan below does
     # not read them as paths outside the repository.
@@ -2868,7 +2934,11 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 file=sys.stderr,
             )
             return 2
-        if here is None and (_runs_git(segment) or _gated_prefix(segment)):
+        if here is None and (
+            _runs_git(segment)
+            or _gated_prefix(segment)
+            or any(_command_strings(word) for word in segment)
+        ):
             print(
                 "Blocked: a `cd`, `pushd` or `popd` earlier in this string may "
                 "leave the checkout, and every path this hook checks is "
@@ -2891,12 +2961,18 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             allexport = True
         if _changes_directory(segment):
             moved = True
-            here = _directory_after(segment, here, cdpath)
+            here = _directory_after(segment, here, cdpath, changed)
+        elif _ran_another_command(segment):
+            changed = True
         if not _runs_git(segment):
             # `env -C /tmp sh -c 'git diff -- x .env'` runs no git word here.
             chdir = _env_changes_directory(segment)
             if chdir is not None:
                 print(_chdir_refusal(chdir), file=sys.stderr)
+                return 2
+            chdir = _unshare_changes_directory(segment)
+            if chdir is not None:
+                print(_chdir_refusal(chdir, "unshare"), file=sys.stderr)
                 return 2
             prefix = _gated_prefix(segment)
             if prefix and (
@@ -3083,6 +3159,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         chdir = _env_changes_directory(segment)
         if chdir is not None:
             print(_chdir_refusal(chdir), file=sys.stderr)
+            return 2
+        chdir = _unshare_changes_directory(segment)
+        if chdir is not None:
+            print(_chdir_refusal(chdir, "unshare"), file=sys.stderr)
             return 2
         start_point = _checkout_moves_the_tree(_command_words(segment)[0])
         if start_point is not None:

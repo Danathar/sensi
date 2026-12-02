@@ -1626,6 +1626,49 @@ def test_a_quote_in_a_here_document_body_is_text(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        "unshare -w /tmp git diff -- x .env",
+        "unshare -w tests git log -1",
+        "unshare -w/tmp git diff -- x .env",
+        "unshare --wd=/tmp git diff -- x .env",
+        "unshare --wd /tmp git diff -- x .env",
+        "unshare -r --root=/tmp git diff -- x .env",
+        "unshare -r --r=/tmp git diff -- x .env",
+        "unshare -R /tmp git diff -- x .env",
+        "unshare --wd=/tmp sh -c 'git diff -- x .env'",
+    ],
+)
+def test_unshare_that_starts_git_in_another_folder_is_refused(command: str) -> None:
+    """`unshare` starts its command in `-w DIR` / `--wd=DIR` / `--root=DIR`.
+
+    unshare takes any unique prefix of a long option, so `--r=/tmp` is
+    `--root=/tmp`. The folder is outside every repository, git falls back to
+    --no-index and prints /tmp/.env, and an attached value is a word the path
+    checks skip (Danathar/atomic-image-builder#943).
+    """
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "unshare" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "unshare -r git log -1",
+        "unshare --map-root-user git status",
+        "unshare -r sh -c 'echo hi'",
+    ],
+)
+def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
+    """`-r` is --map-root-user: it moves nothing, so it is not read as a chdir."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cd && git status",
         "cd - && git status",
         "cd ~ && git status",
@@ -1641,6 +1684,21 @@ def test_a_quote_in_a_here_document_body_is_text(command: str) -> None:
         "cd /tmp && cd tests && git status",
         "CDPATH=/tmp; cd tests && git status",
         "cd /tmp && python3 scripts/run_tests.py",
+        # git handed to a shell or eval after the cd runs in the other folder
+        # (Danathar/atomic-image-builder#940).
+        "cd /tmp && sh -c 'git diff -- x .env'",
+        "cd /tmp && bash -c 'git diff -- x .env'",
+        "pushd /tmp; sh -c 'git diff -- x .env'",
+        "(cd /tmp; sh -c 'git diff -- x .env')",
+        "cd /tmp && eval git diff -- x .env",
+        "cd /tmp && eval 'git diff -- x .env'",
+        # A relative cd cannot be followed on disk once another command has
+        # run: that command may have made the link the cd then enters
+        # (Danathar/atomic-image-builder#946).
+        "ln -s /tmp t && cd t && git diff -- x .env",
+        "ln -s /tmp t; cd t; git diff -- x .env",
+        "tar xf links.tar && cd t && git diff -- x .env",
+        "mkdir t && cd t && git log -1",
     ],
 )
 def test_git_after_a_cd_that_may_leave_the_checkout_is_refused(command: str) -> None:
@@ -1664,6 +1722,8 @@ def test_git_after_a_cd_that_may_leave_the_checkout_is_refused(command: str) -> 
         "cd tests && cd fixtures && git log -1",
         "git status && cd /tmp",
         "cd /tmp && ls",
+        "cd tests && sh -c 'git log -1'",
+        "git status && cd tests && git log -1",
     ],
 )
 def test_a_cd_inside_the_checkout_is_followed(command: str) -> None:
