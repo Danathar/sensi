@@ -81,12 +81,10 @@ is not enough. A repository admin turns it on in the web UI (the API does not
 expose it): Insights, Dependency graph, Dependabot. That page also shows the log
 of the last run, which says why a run opened nothing.
 
-Until the switch is on, bump the pinned actions by hand. Once it is on, expect
-the first pull request to be a grouped set of major-version bumps, since the
-pins have never moved; read it like any other workflow change
-([review-rubric.md](review-rubric.md)) and watch the `actions/labeler` bump
-against `.github/labeler.yml`, because major versions of that action change its
-config format.
+Until the switch is on, bump the pinned actions by hand. Read a bump like any
+other workflow change ([review-rubric.md](review-rubric.md)) and watch the
+`actions/labeler` bump against `.github/labeler.yml`, because major versions of
+that action can change its config format.
 
 ## A release is refused
 

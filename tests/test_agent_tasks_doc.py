@@ -13,10 +13,12 @@ page's plain command gave two answers for them - #76, one of the two early
 pull requests the page names under its gaps, among them.
 
 The command is run, not just read, because its claim depends on the shape of
-the history rather than on any flag being valid. CI checks out at depth 1, so
-the check that matters there runs against a small repository built in a
-temporary directory with both kinds of merge line. The same lookup is also run
-against this clone's own history when the clone is not shallow.
+the history rather than on any flag being valid. It runs against a small
+repository built in a temporary directory with both kinds of merge line, which
+works in any clone. The same lookup is also run against this clone's own
+history when the clone is not shallow and has a local `master` branch. CI's
+pytest job checks out full history, so that happens there on a push to
+`master`; a pull request checkout creates no local `master`.
 
 The `gh` commands on the page are not run: they need the network and a token.
 """

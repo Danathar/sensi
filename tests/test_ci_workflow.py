@@ -595,6 +595,17 @@ def test_the_mutation_job_runs_on_pull_requests_with_full_history() -> None:
     assert names.index(_MUTATION_INSTALL_STEP[1]) < names.index(_MUTATION_STEP[1])
 
 
+def test_the_pytest_job_checks_out_full_history() -> None:
+    """History checks skip on a shallow clone, so depth 1 never runs them."""
+    checkout = next(
+        step
+        for step in _workflow()["jobs"]["pytest"]["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    )
+
+    assert checkout["with"]["fetch-depth"] == 0
+
+
 def test_every_run_body_in_the_workflow_is_executed_here() -> None:
     """No step in ci.yml may carry shell that this file never runs."""
 

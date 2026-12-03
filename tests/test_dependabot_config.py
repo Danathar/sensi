@@ -464,7 +464,7 @@ def test_the_commit_prefix_carries_no_punctuation() -> None:
 def test_dependabot_does_not_claim_a_label_labeler_would_strip() -> None:
     """`labels:` must stay absent, not merely correct.
 
-    `.github/workflows/labeler.yml` runs `actions/labeler@v5.0.0` with
+    `.github/workflows/labeler.yml` runs `actions/labeler@v7.0.0` with
     `sync-labels: true` on every pull request opened from this repository,
     including the ones Dependabot opens. A `github-actions` update only touches
     `.github/workflows/**`, which does not match the `dependencies` rule in
