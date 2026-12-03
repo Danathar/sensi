@@ -1363,7 +1363,8 @@ def test_the_checkpoint_update_date_is_not_older_than_its_last_edit() -> None:
     """An edit that leaves the date behind makes the whole file read as fresh.
 
     This is the only check here that needs history, so it is skipped on a
-    shallow clone rather than passing vacuously: CI checks out at depth 1.
+    shallow clone rather than passing vacuously. CI's pytest job checks out
+    full history so that it runs there.
     """
     stated = re.search(r"\*\*Updated:\*\* (\d{4}-\d{2}-\d{2})", _read(_CHECKPOINT))
     assert stated, (

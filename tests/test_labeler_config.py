@@ -2,7 +2,7 @@
 
 Not the workflow of almost the same name. `.github/workflows/labeler.yml` is
 covered by `tests/test_labeler_workflow.py`; this is the config that workflow
-passes to `actions/labeler@v5.0.0` as `configuration-path`, and until this
+passes to `actions/labeler@v7.0.0` as `configuration-path`, and until this
 file existed nothing in the suite opened it.
 
 The reason that matters is `sync-labels: true`. With it, the config is
@@ -47,7 +47,7 @@ _CI = "ci"
 # construction, so it says nothing about which paths are risky.
 _CATCH_ALL = "**"
 
-# The match keys actions/labeler v5 understands inside `changed-files:`. The
+# The match keys actions/labeler v7 understands inside `changed-files:`. The
 # set is closed on purpose: an unknown key is not an error at runtime, it is
 # a rule that matches nothing, so `any-glob-to-any-fil` has to fail here.
 _MATCH_KEYS = frozenset(
@@ -127,7 +127,7 @@ def _rules() -> dict[str, list[str]]:
     for label, matchers in config.items():
         globs: list[str] = []
         assert isinstance(matchers, list), (
-            f"{label}: rules are a list of matchers in actions/labeler v5; "
+            f"{label}: rules are a list of matchers in actions/labeler v7; "
             f"this one is {type(matchers).__name__}"
         )
         for matcher in matchers:
