@@ -159,17 +159,20 @@ jobs:
           existing="$(bot_issue "$TITLE")"
           latest_existing="$(bot_issue "$LATEST_TITLE")"
 
-          # Only a leg that ran and failed is reported, and only one that ran and
-          # passed closes the issue: an empty, skipped or cancelled leg says nothing
-          # about Home Assistant either way.
-          if [ "$LATEST" = "failure" ]; then
+          # Anything but a pass is reported, and only a pass closes an issue. A
+          # leg stopped by its `timeout-minutes` never records one: the result is
+          # `cancelled`, or `skipped` or empty if it was stopped before the tests.
+          if [ "$LATEST" != "success" ]; then
             latest_body=$(cat <<BODY
           The nightly leg that runs the suite against the **latest** Home Assistant
-          and test harness failed. It never gates a pull request and the workflow run
-          still shows as passed, so this issue is the only notice. Whatever failed
-          here is what the next upgrade of the pinned Home Assistant will hit.
+          and test harness did not pass. It never gates a pull request, and a failed
+          leg leaves the workflow run showing as passed, so this issue is the notice.
+          A result of \`failure\` is what the next upgrade of the pinned Home
+          Assistant will hit. Any other result means the leg did not finish its
+          tests: it ran past its time limit, was stopped by hand, or broke during
+          setup.
 
-          - Latest-Home-Assistant leg: \`$LATEST\`
+          - Latest-Home-Assistant leg: \`${LATEST:-not run}\`
           - Run: $RUN_URL
 
           This issue is reused by later nightly runs and closes itself when that leg
@@ -184,8 +187,8 @@ jobs:
               gh issue create --repo "$REPO" --title "$LATEST_TITLE" --label ci \
                 --body "$latest_body"
             fi
-            echo "Latest-Home-Assistant leg failed; reported in its own issue." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$LATEST" = "success" ] && [ -n "$latest_existing" ]; then
+            echo "Latest-Home-Assistant leg did not pass; reported in its own issue." >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$latest_existing" ]; then
             gh issue comment "$latest_existing" --repo "$REPO" \
               --body "The latest-Home-Assistant leg passed again as of [this run]($RUN_URL). Closing."
             gh issue close "$latest_existing" --repo "$REPO"
@@ -205,7 +208,8 @@ jobs:
           The nightly compliance run failed against the **pinned** Home Assistant,
           which is the same configuration pull requests are gated on. Something
           broke without a code change - a transitive dependency, a yanked
-          release, or an environment change.
+          release, or an environment change. A leg shown as \`cancelled\` ran past
+          its time limit or was stopped by hand.
 
           - Pinned leg: \`$PINNED\`
           - Latest-Home-Assistant leg: \`${LATEST:-not run}\`

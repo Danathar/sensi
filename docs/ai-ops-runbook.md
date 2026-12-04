@@ -69,6 +69,10 @@ leaves the run green, so it opens an issue of its own,
 passes again. Treat it as notice that the next Home Assistant upgrade needs
 work, and read the warnings summary in that job's log.
 
+A leg stopped for running too long ends cancelled, and is reported the same
+way: neither issue closes on anything but a pass. The latest leg's issue shows
+`cancelled`, `skipped` or `not run` when that leg did not finish its tests.
+
 ## No Dependabot pull request appears
 
 **Signal:** no pull request from `app/dependabot` has ever been opened, although

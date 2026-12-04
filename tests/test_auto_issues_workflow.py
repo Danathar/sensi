@@ -17,10 +17,12 @@ Two things are asserted, and both fail quietly when they drift:
 * The shell. Its `run:` body is extracted from the workflow and executed under
   `bash` with `gh` stubbed on `PATH`, the way `test_nightly_workflow.py` runs
   the nightly `report` step. Only a failed run on the default branch of this
-  repository that a schedule started may open or update an issue; the tracking
-  issue is found by exact title and by the Actions bot as author, since anyone
-  can open an issue with that title; a listing that fails must fail the step,
-  or it would read as "no issue open" and file a duplicate.
+  repository that a schedule started may open or update an issue, and a run
+  that ended `cancelled` counts as failed, since a job stopped at its time
+  limit ends that way; the tracking issue is found by exact title and by the
+  Actions bot as author, since anyone can open an issue with that title; a
+  listing that fails must fail the step, or it would read as "no issue open"
+  and file a duplicate.
 """
 
 import json
@@ -274,15 +276,18 @@ def test_a_failed_scheduled_release_opens_an_issue(tmp_path: Path, stubs: Path) 
     assert not result.starting("issue", "close")
 
 
-@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure"])
+@pytest.mark.parametrize(
+    "conclusion", ["failure", "timed_out", "startup_failure", "cancelled"]
+)
 def test_every_kind_of_failure_is_reported(
     tmp_path: Path, stubs: Path, conclusion: str
 ) -> None:
-    """A timeout or a startup failure is reported like a failure."""
+    """A timeout, a cancel or a startup failure is reported like a failure."""
     result = _run(tmp_path, stubs, conclusion=conclusion)
 
     assert result.returncode == 0, result.stderr
-    assert len(result.starting("issue", "create")) == 1
+    (create,) = result.starting("issue", "create")
+    assert f"- Conclusion: `{conclusion}`" in create["stdin"]
 
 
 def test_a_further_failure_comments_on_the_open_issue(
@@ -296,6 +301,20 @@ def test_a_further_failure_comments_on_the_open_issue(
     (comment,) = result.starting("issue", "comment")
     assert comment["args"][2] == "7", "comment on the oldest tracking issue"
     assert _RUN_URL in comment["stdin"]
+
+
+def test_a_cancelled_scheduled_release_comments_on_the_open_issue(
+    tmp_path: Path, stubs: Path
+) -> None:
+    """A run stopped at its time limit is not a pass: the issue is told."""
+    result = _run(tmp_path, stubs, issues=[_issue(7)], conclusion="cancelled")
+
+    assert result.returncode == 0, result.stderr
+    assert not result.starting("issue", "create")
+    assert not result.starting("issue", "close")
+    (comment,) = result.starting("issue", "comment")
+    assert comment["args"][2] == "7"
+    assert "`cancelled`" in comment["stdin"]
 
 
 def test_an_issue_with_the_title_from_someone_else_is_not_the_tracking_issue(
@@ -330,7 +349,9 @@ def test_a_failed_listing_fails_the_step_instead_of_filing_a_duplicate(
         {"branch": "release/2026.12.0"},
         {"head_repo": "someone/sensi"},
         {"conclusion": "success"},
-        {"conclusion": "cancelled"},
+        {"conclusion": "cancelled", "event": "push"},
+        {"conclusion": "cancelled", "event": "pull_request"},
+        {"conclusion": "cancelled", "event": "workflow_dispatch"},
         {"conclusion": "skipped"},
     ],
     ids=lambda overrides: ",".join(f"{k}={v}" for k, v in overrides.items()),
@@ -338,7 +359,7 @@ def test_a_failed_listing_fails_the_step_instead_of_filing_a_duplicate(
 def test_a_run_that_is_not_an_unattended_failure_touches_nothing(
     tmp_path: Path, stubs: Path, overrides: dict
 ) -> None:
-    """A pass, a cancel, a dispatch or another branch makes no `gh` call."""
+    """A pass, a skip, a run no schedule started or another branch: no `gh` call."""
     result = _run(tmp_path, stubs, issues=[_issue(7)], **overrides)
 
     assert result.returncode == 0, result.stderr
