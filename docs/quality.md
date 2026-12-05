@@ -106,6 +106,10 @@ A failure of the *pinned* leg means something broke without a code change — a
 transitive dependency, a yanked release. It opens a single issue that later runs
 reuse and that closes itself when the run goes green again.
 
+A leg that does not finish counts too. One stopped by its time limit, or by
+hand, ends cancelled: on a scheduled run it is reported, and it never closes an
+open issue.
+
 The same job runs `scripts/auto_qa_tuner.py`, which reads the measured coverage
 against the policy in `.github/auto-qa-tuning.json` and reports whether the
 threshold could be raised. It only ever proposes: a gate that raises itself

@@ -438,9 +438,12 @@ def test_a_latest_leg_that_never_ran_is_reported_as_such(
 
     result = _run(tmp_path, stubs, pinned="failure", latest="")
 
-    body = _body(result, result.call("issue", "create"))
-    assert "- Latest-Home-Assistant leg: `not run`" in body
-    assert "leg: ``" not in body
+    created = result.calls_starting("issue", "create")
+    assert len(created) == 2, "one issue for each leg"
+    for call in created:
+        body = _body(result, call)
+        assert "- Latest-Home-Assistant leg: `not run`" in body
+        assert "leg: ``" not in body
 
 
 def test_the_body_is_not_indented_by_the_yaml_block(
@@ -589,10 +592,31 @@ def test_a_passing_latest_leg_closes_its_issue(tmp_path: Path, stubs: Path) -> N
 
 
 @pytest.mark.parametrize("latest", ["", "skipped", "cancelled"])
-def test_a_latest_leg_that_did_not_finish_leaves_its_issue_alone(
+def test_a_latest_leg_that_did_not_finish_is_reported(
     tmp_path: Path, stubs: Path, latest: str
 ) -> None:
-    """Only a leg that ran says anything about the latest Home Assistant."""
+    """A leg stopped for running too long is not silent.
+
+    A job that hits its `timeout-minutes` ends cancelled. Its step outcome is
+    `cancelled` when the tests were running, and `skipped` or empty when it was
+    stopped before them, so each of the three opens the leg's issue.
+    """
+
+    result = _run(tmp_path, stubs, pinned="success", latest=latest)
+
+    assert result.returncode == 0, result.stderr
+    created = result.call("issue", "create")
+    assert result.option(created, "--title") == _LATEST_TITLE
+    body = _body(result, created)
+    assert f"- Latest-Home-Assistant leg: `{latest or 'not run'}`" in body
+    assert "it ran past its time limit" in body
+
+
+@pytest.mark.parametrize("latest", ["", "skipped", "cancelled"])
+def test_a_latest_leg_that_did_not_finish_does_not_close_its_issue(
+    tmp_path: Path, stubs: Path, latest: str
+) -> None:
+    """Only a pass closes the issue; an unfinished leg comments on it."""
 
     result = _run(
         tmp_path,
@@ -603,7 +627,36 @@ def test_a_latest_leg_that_did_not_finish_leaves_its_issue_alone(
     )
 
     assert result.returncode == 0, result.stderr
-    assert [c[:2] for c in result.calls] == [["issue", "list"]]
+    assert result.call("issue", "comment")[2] == "11"
+    assert not result.calls_starting("issue", "create")
+    assert not result.calls_starting("issue", "close")
+
+
+def test_a_cancelled_pinned_leg_is_reported_and_closes_nothing(
+    tmp_path: Path, stubs: Path
+) -> None:
+    """A pinned leg stopped for running too long keeps the issue open."""
+
+    result = _run(tmp_path, stubs, pinned="cancelled", issues=[_issue(7)])
+
+    assert result.returncode == 0, result.stderr
+    comment = result.call("issue", "comment")
+    assert comment[2] == "7"
+    assert "- Pinned leg: `cancelled`" in _body(result, comment)
+    assert not result.calls_starting("issue", "close")
+
+
+def test_the_report_job_runs_after_a_cancelled_scheduled_leg() -> None:
+    """`always()` is what lets the report see a leg that ended cancelled.
+
+    Without a status function GitHub adds `success()`, and a leg stopped for
+    running too long would skip the report.
+    """
+
+    job = _workflow()["jobs"][_JOB]
+
+    assert job["if"] == "always() && github.event_name == 'schedule'"
+    assert job["needs"] == ["pinned", "latest"]
 
 
 def test_a_latest_leg_issue_someone_else_opened_is_not_reused(

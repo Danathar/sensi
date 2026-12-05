@@ -754,9 +754,9 @@ def test_a_latest_record_step_that_matches_nothing_fails_its_step(
 
     `grep` is the last command in the redirected group, so its exit status is
     the group's and a listing with neither name fails the step. The following
-    `Tests` step then never runs, `steps.run.outcome` is empty, and the report
-    job renders the leg as "not run" through its `${LATEST:-not run}` default.
-    `continue-on-error: true` on the job is what keeps that off the nightly
+    `Tests` step then never runs, so `steps.run.outcome` is not `success` and
+    the report job files it in the latest leg's own issue.
+    `continue-on-error: true` on the job is what keeps that off the pinned
     issue's verdict.
     """
 

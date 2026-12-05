@@ -8,6 +8,9 @@ name: Auto issues
 # the workflow's cron line, and no pull request carries its check, so the
 # failure was only ever seen by chance. This turns that red run into an issue.
 #
+# A scheduled run that ends `cancelled` counts as failed: a job stopped at its
+# time limit ends that way, the same as one stopped by hand.
+#
 # Only the scheduled run of `Release` is watched. A dispatched run is a person
 # watching it, and a run on another branch says nothing about `master`.
 # `Nightly compliance` is deliberately not watched: its own `report` job already
@@ -83,10 +86,11 @@ jobs:
             echo "$WORKFLOW ran on a $EVENT event; only scheduled runs are reported."
             exit 0
           fi
-          # A cancelled or skipped run is not a failure, and a pass needs no
-          # issue.
+          # A job stopped at its time limit ends `cancelled`, and so does its
+          # run, so that is reported too; only scheduled runs get this far. A
+          # skipped run is not a failure, and a pass needs no issue.
           case "$CONCLUSION" in
-            failure|timed_out|startup_failure) ;;
+            failure|timed_out|startup_failure|cancelled) ;;
             *)
               echo "$WORKFLOW concluded $CONCLUSION; nothing to report."
               exit 0
@@ -120,7 +124,7 @@ jobs:
               "- Conclusion: \`$CONCLUSION\`" \
               "- Commit: $HEAD_SHA" \
               "" \
-              "Open the run and read the failed step's log. The usual cause is a manifest version that is already released: the monthly run refuses to tag it until a pull request bumps \`custom_components/sensi/manifest.json\`." \
+              "Open the run and read the failed or cancelled step's log. A \`cancelled\` run hit a job's time limit or was stopped by hand. For a \`failure\`, the usual cause is a manifest version that is already released: the monthly run refuses to tag it until a pull request bumps \`custom_components/sensi/manifest.json\`." \
               "" \
               "\`.github/workflows/auto-issues.yml\` opened this issue. It comments here on each further scheduled failure and never closes it, so close it once the cause is fixed. A run you dispatch by hand neither opens nor updates it." \
               | gh issue create --repo "$REPO" --title "$title" --body-file -
