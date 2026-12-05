@@ -1,5 +1,6 @@
 """Tests for Sensi authentication module."""
 
+import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,16 +15,25 @@ from custom_components.sensi.auth import (
     KEY_REFRESH_TOKEN,
     KEY_USER_ID,
     OAUTH_URL2,
+    STORE_ENTRIES,
+    STORE_PENDING,
     AuthenticationError,
     SensiConnectionError,
+    async_remove_config,
     async_save_config,
+    async_save_pending_config,
     get_stored_config,
     is_user_id,
     refresh_access_token,
     validate_refresh_token,
 )
+from custom_components.sensi.const import SENSI_DOMAIN, STORAGE_VERSION
 from custom_components.sensi.data import AuthenticationConfig
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import storage
+
+# The config entry whose record a test reads or writes.
+_ENTRY_ID = "entry_a"
 
 
 class TestAuthenticationConfig:
@@ -152,13 +162,16 @@ async def test_refresh_access_token(
     with (
         patch(
             "homeassistant.helpers.storage.Store.async_load",
-            return_value=mock_auth_data,
+            return_value={STORE_ENTRIES: {_ENTRY_ID: mock_auth_data}},
         ),
         patch("homeassistant.helpers.storage.Store.async_save") as mock_async_save,
     ):
-        result = await refresh_access_token(hass, refresh_token)
+        result = await refresh_access_token(hass, _ENTRY_ID, refresh_token)
 
-        mock_async_save.assert_called_once_with(expected_persistent_data)
+        # The rotated tokens replace the entry's own record in the store.
+        mock_async_save.assert_called_once_with(
+            {STORE_ENTRIES: {_ENTRY_ID: expected_persistent_data}}
+        )
         assert result is not None
 
 
@@ -177,7 +190,7 @@ async def test_refresh_access_token_auth_failure(
         ),
         pytest.raises(AuthenticationError),
     ):
-        await refresh_access_token(hass, refresh_token)
+        await refresh_access_token(hass, _ENTRY_ID, refresh_token)
 
 
 async def test_refresh_access_token_server_error_is_transient(
@@ -195,7 +208,7 @@ async def test_refresh_access_token_server_error_is_transient(
         ),
         pytest.raises(SensiConnectionError),
     ):
-        await refresh_access_token(hass, refresh_token)
+        await refresh_access_token(hass, _ENTRY_ID, refresh_token)
 
 
 @pytest.mark.parametrize("status", [408, 429])
@@ -219,7 +232,7 @@ async def test_refresh_access_token_throttle_or_timeout_is_transient(
         ),
         pytest.raises(SensiConnectionError),
     ):
-        await refresh_access_token(hass, refresh_token)
+        await refresh_access_token(hass, _ENTRY_ID, refresh_token)
 
 
 async def test_refresh_access_token_timeout(
@@ -237,7 +250,7 @@ async def test_refresh_access_token_timeout(
         ),
         pytest.raises(SensiConnectionError),
     ):
-        await refresh_access_token(hass, refresh_token)
+        await refresh_access_token(hass, _ENTRY_ID, refresh_token)
 
 
 async def test_get_stored_config(hass: HomeAssistant, mock_auth_data) -> None:
@@ -247,7 +260,7 @@ async def test_get_stored_config(hass: HomeAssistant, mock_auth_data) -> None:
         "homeassistant.helpers.storage.Store.async_load",
         return_value=mock_auth_data,
     ):
-        config = await get_stored_config(hass)
+        config = await get_stored_config(hass, _ENTRY_ID)
 
     assert config.refresh_token == mock_auth_data[KEY_REFRESH_TOKEN]
     assert config.access_token == mock_auth_data[KEY_ACCESS_TOKEN]
@@ -266,7 +279,7 @@ async def test_get_stored_config_with_nothing_stored(hass: HomeAssistant) -> Non
         patch("homeassistant.helpers.storage.Store.async_load", return_value=None),
         pytest.raises(AuthenticationError),
     ):
-        await get_stored_config(hass)
+        await get_stored_config(hass, _ENTRY_ID)
 
 
 async def test_get_stored_config_without_a_refresh_token(hass: HomeAssistant) -> None:
@@ -279,7 +292,7 @@ async def test_get_stored_config_without_a_refresh_token(hass: HomeAssistant) ->
         ),
         pytest.raises(AuthenticationError),
     ):
-        await get_stored_config(hass)
+        await get_stored_config(hass, _ENTRY_ID)
 
 
 async def test_refresh_access_token_uses_the_stored_refresh_token(
@@ -307,11 +320,11 @@ async def test_refresh_access_token_uses_the_stored_refresh_token(
     with (
         patch(
             "homeassistant.helpers.storage.Store.async_load",
-            return_value=mock_auth_data,
+            return_value={STORE_ENTRIES: {_ENTRY_ID: dict(mock_auth_data)}},
         ),
         patch("homeassistant.helpers.storage.Store.async_save"),
     ):
-        result = await refresh_access_token(hass)
+        result = await refresh_access_token(hass, _ENTRY_ID)
 
     assert aioclient_mock.call_count == 1
     posted = aioclient_mock.mock_calls[0][2]
@@ -332,7 +345,7 @@ async def test_refresh_access_token_with_no_token_anywhere(
         patch("homeassistant.helpers.storage.Store.async_load", return_value=None),
         pytest.raises(AuthenticationError),
     ):
-        await refresh_access_token(hass)
+        await refresh_access_token(hass, _ENTRY_ID)
 
     assert aioclient_mock.call_count == 0
 
@@ -349,7 +362,7 @@ async def test_refresh_access_token_with_stored_data_lacking_a_token(
         ),
         pytest.raises(AuthenticationError),
     ):
-        await refresh_access_token(hass)
+        await refresh_access_token(hass, _ENTRY_ID)
 
     assert aioclient_mock.call_count == 0
 
@@ -357,11 +370,11 @@ async def test_refresh_access_token_with_stored_data_lacking_a_token(
 class TestValidateRefreshToken:
     """Validation must not write to the store.
 
-    There is exactly one store for the whole integration - STORAGE_KEY is the
-    domain, not the entry id - so a validation that saves overwrites whatever
-    credentials the running entry has. The config flow needs to know which
-    account a token belongs to *before* deciding whether to accept it, which
-    is what this separation is for.
+    A validation that saves puts the candidate's tokens on disk before the
+    config flow has decided whether to accept them - for a reauth, over the
+    running entry's own record. The config flow needs to know which account a
+    token belongs to *before* deciding whether to accept it, which is what
+    this separation is for.
     """
 
     async def test_validation_leaves_the_store_alone(
@@ -430,7 +443,7 @@ class TestIncompleteTokenReply:
             patch("homeassistant.helpers.storage.Store.async_save") as mock_save,
             pytest.raises(SensiConnectionError),
         ):
-            await refresh_access_token(hass, "refresh_token_123")
+            await refresh_access_token(hass, _ENTRY_ID, "refresh_token_123")
 
         mock_save.assert_not_called()
 
@@ -463,11 +476,12 @@ class TestIncompleteTokenReply:
             ),
             patch("homeassistant.helpers.storage.Store.async_save") as mock_save,
         ):
-            config = await refresh_access_token(hass, "sent_refresh_token")
+            config = await refresh_access_token(hass, _ENTRY_ID, "sent_refresh_token")
 
         assert config.refresh_token == "sent_refresh_token"
-        assert mock_save.call_args.args[0][KEY_REFRESH_TOKEN] == "sent_refresh_token"
-        assert mock_save.call_args.args[0][KEY_ACCESS_TOKEN] == "new_access"
+        saved = mock_save.call_args.args[0][STORE_ENTRIES][_ENTRY_ID]
+        assert saved[KEY_REFRESH_TOKEN] == "sent_refresh_token"
+        assert saved[KEY_ACCESS_TOKEN] == "new_access"
 
     async def test_validation_of_reply_without_refresh_token_keeps_the_sent_one(
         self, hass: HomeAssistant, aioclient_mock
@@ -499,13 +513,13 @@ class TestIncompleteTokenReply:
         with (
             patch(
                 "homeassistant.helpers.storage.Store.async_load",
-                return_value=stored,
+                return_value={STORE_ENTRIES: {_ENTRY_ID: stored}},
             ),
             patch("homeassistant.helpers.storage.Store.async_save") as mock_save,
         ):
-            await refresh_access_token(hass, "refresh_token_123")
+            await refresh_access_token(hass, _ENTRY_ID, "refresh_token_123")
 
-        saved = mock_save.call_args.args[0]
+        saved = mock_save.call_args.args[0][STORE_ENTRIES][_ENTRY_ID]
         assert saved[KEY_USER_ID] == "user123"
         assert saved[KEY_REFRESH_TOKEN] == "new_refresh"
 
@@ -523,13 +537,14 @@ class TestIncompleteTokenReply:
         with (
             patch(
                 "homeassistant.helpers.storage.Store.async_load",
-                return_value={KEY_USER_ID: "user123"},
+                return_value={STORE_ENTRIES: {_ENTRY_ID: {KEY_USER_ID: "user123"}}},
             ),
             patch("homeassistant.helpers.storage.Store.async_save") as mock_save,
         ):
-            await async_save_config(hass, config)
+            await async_save_config(hass, _ENTRY_ID, config)
 
-        assert mock_save.call_args.args[0][KEY_USER_ID] == "user123"
+        saved = mock_save.call_args.args[0][STORE_ENTRIES][_ENTRY_ID]
+        assert saved[KEY_USER_ID] == "user123"
 
 
 class TestAsyncSaveConfig:
@@ -538,30 +553,39 @@ class TestAsyncSaveConfig:
     async def test_save_writes_every_field_and_keeps_the_rest(
         self, hass: HomeAssistant
     ) -> None:
-        """Unrelated keys already in the store survive the write."""
+        """Other entries' records and unrelated keys survive the write."""
         config = AuthenticationConfig(
             user_id="user123",
             access_token="access",
             expires_at=1234567890.0,
             refresh_token="refresh",
         )
+        other = {KEY_REFRESH_TOKEN: "other_refresh", KEY_USER_ID: "user456"}
 
         with (
             patch(
                 "homeassistant.helpers.storage.Store.async_load",
-                return_value={"device_id": "keep-me"},
+                return_value={
+                    "device_id": "keep-me",
+                    STORE_ENTRIES: {"entry_b": other},
+                },
             ),
             patch("homeassistant.helpers.storage.Store.async_save") as mock_save,
         ):
-            await async_save_config(hass, config)
+            await async_save_config(hass, _ENTRY_ID, config)
 
         mock_save.assert_called_once_with(
             {
                 "device_id": "keep-me",
-                KEY_ACCESS_TOKEN: "access",
-                KEY_REFRESH_TOKEN: "refresh",
-                KEY_EXPIRES_AT: 1234567890.0,
-                KEY_USER_ID: "user123",
+                STORE_ENTRIES: {
+                    "entry_b": other,
+                    _ENTRY_ID: {
+                        KEY_ACCESS_TOKEN: "access",
+                        KEY_REFRESH_TOKEN: "refresh",
+                        KEY_EXPIRES_AT: 1234567890.0,
+                        KEY_USER_ID: "user123",
+                    },
+                },
             }
         )
 
@@ -578,13 +602,18 @@ class TestAsyncSaveConfig:
             patch("homeassistant.helpers.storage.Store.async_load", return_value=None),
             patch("homeassistant.helpers.storage.Store.async_save") as mock_save,
         ):
-            await async_save_config(hass, config)
+            await async_save_config(hass, _ENTRY_ID, config)
 
-        assert mock_save.call_args.args[0][KEY_USER_ID] == "user123"
+        saved = mock_save.call_args.args[0][STORE_ENTRIES][_ENTRY_ID]
+        assert saved[KEY_USER_ID] == "user123"
 
 
 class TestGetStoredConfigAccountGuard:
-    """The store is shared; the unique_id belongs to the entry.
+    """A stored record and the entry's unique_id can disagree.
+
+    These load the single-account record older releases kept, which is the
+    one an entry takes over without knowing whose it is; the per-entry record
+    is checked the same way (TestPerEntryStore).
 
     They can disagree, and when they do the credentials on disk are for a
     different Sensi account than the one this entry's devices belong to.
@@ -604,7 +633,7 @@ class TestGetStoredConfigAccountGuard:
         with patch(
             "homeassistant.helpers.storage.Store.async_load", return_value=self._STORED
         ):
-            config = await get_stored_config(hass, "account_a")
+            config = await get_stored_config(hass, _ENTRY_ID, "account_a")
 
         assert config.user_id == "account_a"
         assert config.refresh_token == "refresh"
@@ -618,7 +647,7 @@ class TestGetStoredConfigAccountGuard:
             ),
             pytest.raises(AuthenticationError) as context,
         ):
-            await get_stored_config(hass, "account_b")
+            await get_stored_config(hass, _ENTRY_ID, "account_b")
 
         assert "different Sensi account" in str(context.value)
 
@@ -652,7 +681,7 @@ class TestGetStoredConfigAccountGuard:
         with patch(
             "homeassistant.helpers.storage.Store.async_load", return_value=stored
         ):
-            config = await get_stored_config(hass, expected_user_id)
+            config = await get_stored_config(hass, _ENTRY_ID, expected_user_id)
 
         assert config.refresh_token == "refresh"
         # What the caller re-keys the entry from.
@@ -666,7 +695,7 @@ class TestGetStoredConfigAccountGuard:
             patch("homeassistant.helpers.storage.Store.async_load", return_value={}),
             pytest.raises(AuthenticationError),
         ):
-            await get_stored_config(hass, "account_a")
+            await get_stored_config(hass, _ENTRY_ID, "account_a")
 
     async def test_an_absent_store_raises_rather_than_crashing(
         self, hass: HomeAssistant
@@ -676,7 +705,7 @@ class TestGetStoredConfigAccountGuard:
             patch("homeassistant.helpers.storage.Store.async_load", return_value=None),
             pytest.raises(AuthenticationError) as context,
         ):
-            await get_stored_config(hass, "account_a")
+            await get_stored_config(hass, _ENTRY_ID, "account_a")
 
         assert "missing refresh_token" in str(context.value)
 
@@ -753,7 +782,7 @@ class TestTokenPostDoesNotFollowRedirects:
             ),
             patch("homeassistant.helpers.storage.Store.async_save"),
         ):
-            await refresh_access_token(hass, "refresh_token_123")
+            await refresh_access_token(hass, _ENTRY_ID, "refresh_token_123")
 
         session.post.assert_called_once()
         assert session.post.call_args.kwargs["allow_redirects"] is False
@@ -772,7 +801,7 @@ class TestTokenPostDoesNotFollowRedirects:
             ),
             pytest.raises(SensiConnectionError, match="redirect"),
         ):
-            await refresh_access_token(hass, "refresh_token_123")
+            await refresh_access_token(hass, _ENTRY_ID, "refresh_token_123")
 
     async def test_a_redirect_is_not_treated_as_a_bad_token(
         self, hass: HomeAssistant, mock_auth_data, aioclient_mock
@@ -792,7 +821,7 @@ class TestTokenPostDoesNotFollowRedirects:
             ),
             pytest.raises(SensiConnectionError) as caught,
         ):
-            await refresh_access_token(hass, "refresh_token_123")
+            await refresh_access_token(hass, _ENTRY_ID, "refresh_token_123")
 
         # The two are unrelated classes, so the raises() above already implies
         # this. Asserting it is what records *why* the type was chosen: the
@@ -813,7 +842,7 @@ class TestTokenPostDoesNotFollowRedirects:
             patch("homeassistant.helpers.storage.Store.async_save") as saved,
             pytest.raises(SensiConnectionError),
         ):
-            await refresh_access_token(hass, "refresh_token_123")
+            await refresh_access_token(hass, _ENTRY_ID, "refresh_token_123")
 
         saved.assert_not_called()
 
@@ -842,7 +871,7 @@ class TestTokenPostDoesNotFollowRedirects:
             ),
             pytest.raises(SensiConnectionError),
         ):
-            await refresh_access_token(hass, refresh_token)
+            await refresh_access_token(hass, _ENTRY_ID, refresh_token)
 
         assert refresh_token not in caplog.text
         assert CLIENT_SECRET2 not in caplog.text
@@ -850,3 +879,212 @@ class TestTokenPostDoesNotFollowRedirects:
         # It still has to say what happened.
         assert "redirect" in caplog.text
         assert "302" in caplog.text
+
+
+def _put_store(hass_storage: dict, data: dict) -> None:
+    """Put `data` on disk as the integration's store."""
+    hass_storage[SENSI_DOMAIN] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": SENSI_DOMAIN,
+        "data": data,
+    }
+
+
+def _stored(hass_storage: dict) -> dict:
+    """Return what is on disk in the integration's store."""
+    return hass_storage[SENSI_DOMAIN]["data"]
+
+
+def _config(user_id: str | None, refresh_token: str) -> AuthenticationConfig:
+    """Return a validated credential for `user_id`."""
+    return AuthenticationConfig(
+        user_id=user_id,
+        access_token=f"access_for_{refresh_token}",
+        expires_at=1234567890.0,
+        refresh_token=refresh_token,
+    )
+
+
+class TestPerEntryStore:
+    """Each config entry has its own record in the store.
+
+    The store used to hold a single record for the whole integration, so a
+    second config entry would have overwritten the first one's tokens. These
+    run against Home Assistant's own store, not a mocked load, so what one
+    call writes is what the next one reads.
+    """
+
+    async def test_two_entries_keep_their_own_tokens(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """Saving one entry's credentials leaves the other's record alone."""
+        await async_save_config(hass, "entry_a", _config("account_a", "refresh_a"))
+        await async_save_config(hass, "entry_b", _config("account_b", "refresh_b"))
+
+        config_a = await get_stored_config(hass, "entry_a", "account_a")
+        config_b = await get_stored_config(hass, "entry_b", "account_b")
+
+        assert config_a.refresh_token == "refresh_a"
+        assert config_b.refresh_token == "refresh_b"
+        assert set(_stored(hass_storage)[STORE_ENTRIES]) == {"entry_a", "entry_b"}
+
+    async def test_concurrent_saves_both_survive(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """Two entries saving at once each keep their record.
+
+        Every save loads the whole store and writes it back. Without the
+        lock, the second write would carry a copy loaded before the first
+        one landed, and drop it. The load yields once here so the two saves
+        really do interleave, as they would with a disk read in between.
+        """
+        load = storage.Store.async_load
+
+        async def yielding_load(store: storage.Store) -> dict | None:
+            """Load as usual, then let the other save run."""
+            data = await load(store)
+            await asyncio.sleep(0)
+            return data
+
+        with patch.object(storage.Store, "async_load", yielding_load):
+            await asyncio.gather(
+                async_save_config(hass, "entry_a", _config("account_a", "refresh_a")),
+                async_save_config(hass, "entry_b", _config("account_b", "refresh_b")),
+            )
+
+        entries = _stored(hass_storage)[STORE_ENTRIES]
+        assert entries["entry_a"][KEY_REFRESH_TOKEN] == "refresh_a"
+        assert entries["entry_b"][KEY_REFRESH_TOKEN] == "refresh_b"
+
+    async def test_a_refresh_rotates_only_its_own_entry(
+        self, hass: HomeAssistant, hass_storage, aioclient_mock
+    ) -> None:
+        """Rotated tokens go to the refreshing entry's record."""
+        await async_save_config(hass, "entry_a", _config("account_a", "refresh_a"))
+        await async_save_config(hass, "entry_b", _config("account_b", "refresh_b"))
+        aioclient_mock.post(
+            OAUTH_URL2,
+            json={
+                KEY_ACCESS_TOKEN: "rotated_access",
+                KEY_REFRESH_TOKEN: "rotated_refresh",
+                "expires_in": 3600,
+                KEY_USER_ID: "account_a",
+            },
+        )
+
+        await refresh_access_token(hass, "entry_a")
+
+        posted = aioclient_mock.mock_calls[0][2]
+        assert posted[KEY_REFRESH_TOKEN] == "refresh_a"
+        entries = _stored(hass_storage)[STORE_ENTRIES]
+        assert entries["entry_a"][KEY_REFRESH_TOKEN] == "rotated_refresh"
+        assert entries["entry_b"][KEY_REFRESH_TOKEN] == "refresh_b"
+
+    async def test_a_refresh_without_an_entry_stores_nothing(
+        self, hass: HomeAssistant, aioclient_mock
+    ) -> None:
+        """No entry, no exchange: the rotated token would have nowhere to go.
+
+        Sensi spends the sent refresh token on every exchange, so refreshing
+        without keeping the reply would leave nothing that still works.
+        """
+        with pytest.raises(ValueError, match="config entry"):
+            await refresh_access_token(hass, None, "refresh_token_123")
+
+        assert aioclient_mock.call_count == 0
+
+    async def test_another_accounts_record_is_refused(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """The account guard applies to the entry's own record too."""
+        await async_save_config(hass, "entry_a", _config("account_a", "refresh_a"))
+
+        with pytest.raises(AuthenticationError, match="different Sensi account"):
+            await get_stored_config(hass, "entry_a", "account_b")
+
+    async def test_an_entry_without_a_record_does_not_read_another(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """A record belongs to one entry; no other entry falls back to it."""
+        await async_save_config(hass, "entry_a", _config("account_a", "refresh_a"))
+
+        with pytest.raises(AuthenticationError, match="missing refresh_token"):
+            await get_stored_config(hass, "entry_b", "account_b")
+
+    async def test_a_new_entry_claims_the_tokens_its_flow_parked(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """The config flow saves before the entry exists; setup moves it over.
+
+        The flow cannot know the entry_id Home Assistant will assign, so it
+        parks the tokens under the account's user_id. The entry, created with
+        that user_id as its unique_id, takes them on its first load and the
+        parked copy is gone.
+        """
+        await async_save_pending_config(hass, _config("account_a", "refresh_a"))
+        assert "account_a" in _stored(hass_storage)[STORE_PENDING]
+
+        config = await get_stored_config(hass, "entry_a", "account_a")
+
+        assert config.refresh_token == "refresh_a"
+        stored = _stored(hass_storage)
+        assert STORE_PENDING not in stored
+        assert stored[STORE_ENTRIES]["entry_a"][KEY_REFRESH_TOKEN] == "refresh_a"
+
+    async def test_parked_tokens_are_not_claimed_by_another_account(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """Only the entry keyed by the parked account's user_id claims them."""
+        await async_save_pending_config(hass, _config("account_a", "refresh_a"))
+
+        with pytest.raises(AuthenticationError):
+            await get_stored_config(hass, "entry_b", "account_b")
+
+        assert "account_a" in _stored(hass_storage)[STORE_PENDING]
+
+    async def test_the_old_single_record_moves_under_the_entry(
+        self, hass: HomeAssistant, hass_storage, mock_auth_data
+    ) -> None:
+        """An install from an earlier release keeps working, once migrated.
+
+        The top-level record those releases wrote becomes the entry's own,
+        and the top-level copy is removed so only one copy of the token
+        stays on disk.
+        """
+        _put_store(hass_storage, {**mock_auth_data, "device_id": "keep-me"})
+
+        config = await get_stored_config(hass, "entry_a", mock_auth_data[KEY_USER_ID])
+
+        assert config.refresh_token == mock_auth_data[KEY_REFRESH_TOKEN]
+        assert config.user_id == mock_auth_data[KEY_USER_ID]
+        assert _stored(hass_storage) == {
+            "device_id": "keep-me",
+            STORE_ENTRIES: {"entry_a": mock_auth_data},
+        }
+
+        # Once moved, the entry reads its own record.
+        again = await get_stored_config(hass, "entry_a", mock_auth_data[KEY_USER_ID])
+        assert again == config
+
+    async def test_the_old_record_for_another_account_is_left_alone(
+        self, hass: HomeAssistant, hass_storage, mock_auth_data
+    ) -> None:
+        """A mismatched old record is refused and not taken over."""
+        _put_store(hass_storage, dict(mock_auth_data))
+
+        with pytest.raises(AuthenticationError, match="different Sensi account"):
+            await get_stored_config(hass, "entry_a", "account_b")
+
+        assert _stored(hass_storage) == mock_auth_data
+
+    async def test_removing_an_entry_deletes_its_record(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """A removed account leaves no refresh token behind."""
+        await async_save_config(hass, "entry_a", _config("account_a", "refresh_a"))
+        await async_save_config(hass, "entry_b", _config("account_b", "refresh_b"))
+
+        await async_remove_config(hass, "entry_a")
+
+        assert set(_stored(hass_storage)[STORE_ENTRIES]) == {"entry_b"}

@@ -1402,9 +1402,12 @@ class SensiClient:
 
         This can raise SensiConnectionError, AuthenticationError.
         """
+        # The rotated tokens are written to this entry's own record in the
+        # store, never into the config entry itself.
+        entry_id = self._config_entry.entry_id if self._config_entry else None
         try:
             self._config = await refresh_access_token(
-                self._hass, self._config.refresh_token
+                self._hass, entry_id, self._config.refresh_token
             )
         except AuthenticationError, SensiConnectionError:
             # Both already say which kind of failure this is, and the

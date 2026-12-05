@@ -15,6 +15,7 @@ from .auth import (
     AuthenticationError,
     SensiConnectionError,
     async_save_config,
+    async_save_pending_config,
     is_user_id,
     validate_refresh_token,
 )
@@ -41,8 +42,9 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
     """Config flow for Sensi thermostat."""
 
     VERSION = 1
-    # 2: entry.data holds no credentials; the domain-keyed store is the only
-    # copy. async_migrate_entry strips what older versions left there.
+    # 2: entry.data holds no credentials; the entry's record in the
+    # integration's store is the only copy. async_migrate_entry strips what
+    # older versions left there.
     MINOR_VERSION = 2
 
     @callback
@@ -54,9 +56,9 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
         """Check the credentials, without committing them.
 
         validate_refresh_token rather than refresh_access_token: the latter
-        writes to the integration's single store, which would overwrite a
-        running entry's credentials with the candidate's before this flow has
-        decided whether to accept them. The caller saves on acceptance.
+        writes to the store, which would put the candidate's tokens on disk
+        before this flow has decided whether to accept them. The caller saves
+        on acceptance.
         """
         try:
             new_config = await validate_refresh_token(self.hass, config.refresh_token)
@@ -90,7 +92,7 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
                 # A different account may have taken the only allowed entry
                 # while the token was being validated. Home Assistant aborts
                 # this flow when that happens, but only outside this step, so
-                # the shared store would still get this account's tokens.
+                # the store would still get this account's tokens.
                 # Home Assistant adds the entry only after awaits of its own
                 # once this step returns, so a flow whose validation ends in
                 # that gap sees no entry yet. The first flow to reach the save
@@ -105,15 +107,19 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
                     )
                 claims.add(self.flow_id)
                 try:
-                    await async_save_config(self.hass, result.config)
+                    # The entry does not exist yet, so there is no entry_id to
+                    # key the record by: park it under the account's user_id,
+                    # which the entry is created with as its unique_id, and
+                    # the entry moves it to its own record when it loads.
+                    await async_save_pending_config(self.hass, result.config)
                 except BaseException:
                     # Nothing was accepted, so another flow may try again.
                     claims.discard(self.flow_id)
                     raise
                 return self.async_create_entry(
                     title=SENSI_NAME,
-                    # The token lives in the store async_save_config just
-                    # wrote, and nothing reads entry.data. A copy here went
+                    # The token lives in the store async_save_pending_config
+                    # just wrote, and nothing reads entry.data. A copy here went
                     # stale on the first rotation and stayed on disk.
                     data={},
                 )
@@ -165,7 +171,9 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
                 else:
                     # Only now, with the account confirmed to be this entry's,
                     # do the new credentials reach disk.
-                    await async_save_config(self.hass, result.config)
+                    await async_save_config(
+                        self.hass, existing_entry.entry_id, result.config
+                    )
                     self.hass.config_entries.async_update_entry(
                         existing_entry,
                         # Unchanged for an entry already keyed by this user_id;

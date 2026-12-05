@@ -11,6 +11,7 @@ from homeassistant.helpers.typing import StateType
 from .auth import (
     AuthenticationError,
     SensiConnectionError,
+    async_remove_config,
     get_stored_config,
     is_user_id,
 )
@@ -28,7 +29,8 @@ SUPPORTED_PLATFORMS = [
 ]
 
 # Credentials older versions wrote into entry.data. Nothing has ever read them
-# back: the domain-keyed store is what setup and token rotation use.
+# back: the entry's record in the integration's store is what setup and token
+# rotation use.
 _LEGACY_ENTRY_CREDENTIALS = (CONF_USERNAME, CONF_PASSWORD, CONFIG_REFRESH_TOKEN)
 
 
@@ -67,12 +69,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: SensiConfigEntry):
     setup_succeeded = False
 
     try:
-        # The entry's unique_id is the Sensi user_id the entry was set up
-        # with. Passing it lets get_stored_config refuse a store that belongs
-        # to a different account rather than connecting as the wrong one. An
-        # entry from an older upstream is not keyed that way yet; it is keyed
-        # here, from the store, as soon as the store has loaded.
-        config = await get_stored_config(hass, entry.unique_id)
+        # The credentials are this entry's own record in the store, keyed by
+        # entry_id. The entry's unique_id is the Sensi user_id the entry was
+        # set up with. Passing it lets get_stored_config refuse a record that
+        # belongs to a different account rather than connecting as the wrong
+        # one. An entry from an older upstream is not keyed that way yet; it
+        # is keyed here, from the store, as soon as the record has loaded.
+        config = await get_stored_config(hass, entry.entry_id, entry.unique_id)
         _adopt_stored_user_id(hass, entry, config)
         # The entry lets the client start a reauth flow itself when a setter's
         # recovery discovers the refresh token is dead - a service call has no
@@ -189,11 +192,11 @@ def _adopt_stored_user_id(
     refusing it forever - which is what they did before, and the only way out
     of that was to remove the integration and add it again.
 
-    The store belongs to this entry: `single_config_entry` means there is no
-    other entry it could have been written for. The one case left is an
-    install that predates that flag and has two entries; if another entry
-    already holds this user_id, leave this one as it is and say so, rather
-    than hand Home Assistant a duplicate unique_id.
+    The record belongs to this entry: it is keyed by the entry's entry_id.
+    The one case left is an install that predates `single_config_entry` and
+    has two entries, the first of which took over the old single-account
+    record; if another entry already holds this user_id, leave this one as
+    it is and say so, rather than hand Home Assistant a duplicate unique_id.
     """
     if is_user_id(entry.unique_id) or not config.user_id:
         return
@@ -213,6 +216,16 @@ def _adopt_stored_user_id(
         "it was set up by a version that keyed it by login or not at all"
     )
     hass.config_entries.async_update_entry(entry, unique_id=config.user_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: SensiConfigEntry) -> None:
+    """Delete the removed entry's credentials from the store.
+
+    Each entry has its own record, so nothing else would ever read or
+    replace this one: left behind, it would keep a live refresh token on
+    disk for an account the user has removed.
+    """
+    await async_remove_config(hass, entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SensiConfigEntry) -> bool:

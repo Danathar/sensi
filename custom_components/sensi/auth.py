@@ -152,12 +152,12 @@ async def validate_refresh_token(
     """Exchange a refresh token and return the result without storing it.
 
     The config flow has to know which Sensi account a token belongs to before
-    it can decide whether to accept it, and there is exactly one store for the
-    whole integration (STORAGE_KEY is the domain, not the entry id). Validating
-    through `refresh_access_token` therefore overwrote the running entry's
-    credentials with the candidate's before the flow had looked at them - so a
-    reauth rejected as `wrong_account` still left the other account's tokens on
-    disk. Call `async_save_config` once the flow has accepted the account.
+    it can decide whether to accept it. Validating through
+    `refresh_access_token` wrote the candidate's tokens to disk before the
+    flow had looked at them - so a reauth rejected as `wrong_account` still
+    left the other account's tokens in the store. Call `async_save_config`
+    (or `async_save_pending_config` for a new entry) once the flow has
+    accepted the account.
 
     This can raise SensiConnectionError, AuthenticationError.
     """
@@ -172,29 +172,144 @@ async def validate_refresh_token(
     )
 
 
-async def async_save_config(hass: HomeAssistant, config: AuthenticationConfig) -> None:
-    """Persist validated credentials to the integration store.
+# The store holds one record per config entry, so a second Sensi account
+# cannot overwrite the first one's tokens:
+#
+#   {"entries": {<entry_id>: {access_token, refresh_token, expires_at, user_id}},
+#    "pending": {<user_id>: {...}}}
+#
+# "pending" exists because a config flow does not know the entry_id of the
+# entry it creates: Home Assistant assigns it, and sets the entry up, after
+# the flow's step has returned. The user step therefore parks the validated
+# tokens under the account's user_id - which becomes the entry's unique_id -
+# and the entry claims them the first time it loads.
+#
+# Releases before this one kept a single record at the top level of the same
+# file (the four KEY_* fields). get_stored_config moves that record under the
+# entry it belongs to the first time the entry loads.
+#
+# None of this is in the config entry: entry.data holds no credentials (#411),
+# so the refresh token stays out of core.config_entries and its backups.
+STORE_ENTRIES: Final = "entries"
+STORE_PENDING: Final = "pending"
+_RECORD_KEYS: Final = (KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN, KEY_EXPIRES_AT, KEY_USER_ID)
+
+# hass.data key: the lock every read-modify-write of the store holds, so two
+# entries saving at once cannot each write back a copy missing the other's
+# record.
+_STORE_LOCK: Final = f"{STORAGE_KEY}_store_lock"
+
+
+def _store(hass: HomeAssistant) -> storage.Store[dict[str, Any]]:
+    """Return the integration's credential store."""
+    return storage.Store[dict[str, Any]](hass, STORAGE_VERSION, STORAGE_KEY)
+
+
+def _store_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """Return the lock that serialises changes to the credential store."""
+    return hass.data.setdefault(_STORE_LOCK, asyncio.Lock())
+
+
+async def _async_load(store: storage.Store[dict[str, Any]]) -> dict[str, Any]:
+    """Load the store as a dict, whatever it held before."""
+    data = await store.async_load()
+    return dict(data) if isinstance(data, dict) else {}
+
+
+def _records(data: dict[str, Any], section: str) -> dict[str, Any]:
+    """Return one section of the store, creating it if it is missing."""
+    records = data.get(section)
+    if not isinstance(records, dict):
+        records = {}
+    else:
+        records = dict(records)
+    data[section] = records
+    return records
+
+
+def _pending_key(user_id: str | None) -> str:
+    """Return the key a pending record is kept under.
+
+    A reply without a user_id leaves the entry without a unique_id, which is
+    what the entry will look itself up by; "" stands for both.
+    """
+    return user_id or ""
+
+
+def _record_from_config(
+    config: AuthenticationConfig, previous: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Build the record to store for `config`."""
+    record = {
+        KEY_ACCESS_TOKEN: config.access_token,
+        KEY_REFRESH_TOKEN: config.refresh_token,
+        KEY_EXPIRES_AT: config.expires_at,
+    }
+    # A reply without a user_id must not blank the stored one: the account
+    # check in get_stored_config is skipped while the stored value is empty.
+    user_id = config.user_id
+    if user_id is None and isinstance(previous, dict):
+        user_id = previous.get(KEY_USER_ID)
+    if user_id is not None:
+        record[KEY_USER_ID] = user_id
+    return record
+
+
+def _legacy_record(data: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the single-account record older releases kept, if there is one."""
+    if data.get(KEY_REFRESH_TOKEN) is None:
+        return None
+    return {key: data[key] for key in _RECORD_KEYS if key in data}
+
+
+async def async_save_config(
+    hass: HomeAssistant, entry_id: str, config: AuthenticationConfig
+) -> None:
+    """Persist validated credentials as the given config entry's record.
 
     Sensi rotates the refresh token on every exchange, so what has to be saved
     is the token that came back from validation - the one the user pasted is
-    already spent by the time this is called.
+    already spent by the time this is called. Only this entry's record is
+    replaced; every other entry's is written back as it was.
     """
 
-    store = storage.Store[dict[str, Any]](hass, STORAGE_VERSION, STORAGE_KEY)
-    persistent_data = await store.async_load()
-    if persistent_data is None:
-        persistent_data = {}
+    async with _store_lock(hass):
+        store = _store(hass)
+        data = await _async_load(store)
+        entries = _records(data, STORE_ENTRIES)
+        entries[entry_id] = _record_from_config(config, entries.get(entry_id))
+        # Only dict or simple values can be saved into store
+        await store.async_save(data)
 
-    persistent_data[KEY_ACCESS_TOKEN] = config.access_token
-    persistent_data[KEY_REFRESH_TOKEN] = config.refresh_token
-    persistent_data[KEY_EXPIRES_AT] = config.expires_at
-    # A reply without a user_id must not blank the stored one: the account
-    # check in get_stored_config is skipped while the stored value is empty.
-    if config.user_id is not None:
-        persistent_data[KEY_USER_ID] = config.user_id
 
-    # Only dict or simple values can be saved into store
-    await store.async_save(persistent_data)
+async def async_save_pending_config(
+    hass: HomeAssistant, config: AuthenticationConfig
+) -> None:
+    """Park validated credentials for an entry the config flow is creating.
+
+    The entry does not exist yet, so it has no entry_id to key them by. They
+    are kept under the account's user_id, which becomes the entry's
+    unique_id, until get_stored_config moves them to the entry's own record.
+    """
+
+    async with _store_lock(hass):
+        store = _store(hass)
+        data = await _async_load(store)
+        pending = _records(data, STORE_PENDING)
+        key = _pending_key(config.user_id)
+        pending[key] = _record_from_config(config, pending.get(key))
+        await store.async_save(data)
+
+
+async def async_remove_config(hass: HomeAssistant, entry_id: str) -> None:
+    """Delete a config entry's record, so a removed account leaves no token."""
+
+    async with _store_lock(hass):
+        store = _store(hass)
+        data = await _async_load(store)
+        entries = _records(data, STORE_ENTRIES)
+        if entries.pop(entry_id, None) is not None:
+            await store.async_save(data)
 
 
 def is_user_id(unique_id: str | None) -> bool:
@@ -220,42 +335,86 @@ def is_user_id(unique_id: str | None) -> bool:
     return bool(unique_id) and "@" not in unique_id
 
 
-async def get_stored_config(
-    hass: HomeAssistant, expected_user_id: str | None = None
-) -> AuthenticationConfig:
-    """Retrieve stored configuration. This will throw AuthenticationError for missing data.
+def _belongs_to_another_account(
+    record: dict[str, Any], expected_user_id: str | None
+) -> bool:
+    """Return whether a stored record is for a different Sensi account.
 
-    `expected_user_id` is the entry's unique_id. The store is shared by the
-    whole integration while the unique_id belongs to the entry, so the two can
-    disagree - and a mismatch means the credentials on disk are for a different
-    Sensi account than the one this entry's devices belong to. Connecting
-    anyway would bring up the other account's thermostats as new devices and
-    take this entry's offline, with nothing in the log to explain it. Raising
-    AuthenticationError sends the user to reauth instead, which is the only
-    thing that can actually fix it.
+    Both have to be a user_id to compare: older installations stored no
+    user_id, an entry created before unique_ids were set has none, and an
+    entry upstream keyed by the login username carries a value that is not
+    a user_id at all (see is_user_id). None of those is "does not match" -
+    they are "cannot verify", and async_setup_entry re-keys the entry from
+    the store once it has loaded.
     """
-
-    store = storage.Store[dict[str, Any]](hass, STORAGE_VERSION, STORAGE_KEY)
-    persistent_data = await store.async_load()
-    if persistent_data is None:
-        persistent_data = {}
-
-    refresh_token = persistent_data.get(KEY_REFRESH_TOKEN)
-    if refresh_token is None:
-        raise AuthenticationError("Stored config is missing refresh_token")
-
-    stored_user_id = persistent_data.get(KEY_USER_ID)
-    # Both have to be a user_id to compare: older installations stored no
-    # user_id, an entry created before unique_ids were set has none, and an
-    # entry upstream keyed by the login username carries a value that is not
-    # a user_id at all (see is_user_id). None of those is "does not match" -
-    # they are "cannot verify", and async_setup_entry re-keys the entry from
-    # the store once it has loaded.
-    if (
+    stored_user_id = record.get(KEY_USER_ID)
+    return bool(
         is_user_id(expected_user_id)
         and stored_user_id
         and stored_user_id != expected_user_id
-    ):
+    )
+
+
+async def get_stored_config(
+    hass: HomeAssistant, entry_id: str, expected_user_id: str | None = None
+) -> AuthenticationConfig:
+    """Retrieve a config entry's stored credentials.
+
+    This will throw AuthenticationError for missing data.
+
+    `entry_id` picks the entry's own record. An entry that has none yet gets
+    one here, once: a new entry claims the tokens its config flow parked
+    under its unique_id, and an entry from a release that kept a single
+    record for the whole integration takes that record over. Either is moved,
+    not copied, so the store keeps one copy of each token.
+
+    `expected_user_id` is the entry's unique_id. A record whose user_id
+    disagrees with it holds credentials for a different Sensi account than
+    the one this entry's devices belong to. Connecting anyway would bring up
+    the other account's thermostats as new devices and take this entry's
+    offline, with nothing in the log to explain it. Raising
+    AuthenticationError sends the user to reauth instead, which is the only
+    thing that can actually fix it. A single-account record from an older
+    release that fails this check is left where it is rather than taken over.
+    """
+
+    async with _store_lock(hass):
+        store = _store(hass)
+        data = await _async_load(store)
+        entries = _records(data, STORE_ENTRIES)
+        record = entries.get(entry_id)
+
+        if not isinstance(record, dict):
+            record = None
+            pending = _records(data, STORE_PENDING)
+            legacy = _legacy_record(data)
+            claimed = pending.pop(_pending_key(expected_user_id), None)
+            if isinstance(claimed, dict):
+                record = claimed
+            elif legacy is not None and not _belongs_to_another_account(
+                legacy, expected_user_id
+            ):
+                LOGGER.info(
+                    "Moving the stored Sensi credentials into this config "
+                    "entry's own record"
+                )
+                record = legacy
+                for key in _RECORD_KEYS:
+                    data.pop(key, None)
+            if not pending:
+                data.pop(STORE_PENDING)
+
+            if record is not None:
+                entries[entry_id] = record
+                await store.async_save(data)
+            elif legacy is not None:
+                # Only a record for another account is on disk.
+                record = legacy
+
+    if record is None or record.get(KEY_REFRESH_TOKEN) is None:
+        raise AuthenticationError("Stored config is missing refresh_token")
+
+    if _belongs_to_another_account(record, expected_user_id):
         LOGGER.warning(
             "Stored credentials belong to a different Sensi account than this "
             "entry; reauthentication is required"
@@ -265,33 +424,39 @@ async def get_stored_config(
         )
 
     return AuthenticationConfig(
-        user_id=stored_user_id,
-        access_token=persistent_data.get(KEY_ACCESS_TOKEN),
-        expires_at=persistent_data.get(KEY_EXPIRES_AT),
-        refresh_token=refresh_token,
+        user_id=record.get(KEY_USER_ID),
+        access_token=record.get(KEY_ACCESS_TOKEN),
+        expires_at=record.get(KEY_EXPIRES_AT),
+        refresh_token=record[KEY_REFRESH_TOKEN],
     )
 
 
 async def refresh_access_token(
-    hass: HomeAssistant, refresh_token: str | None = None
+    hass: HomeAssistant, entry_id: str, refresh_token: str | None = None
 ) -> AuthenticationConfig:
     """Obtain new access_token and refresh_token for the given/stored refresh_token.
 
     This is the runtime path: the client calls it to rotate the token of an
     entry that is already set up, so persisting the result is the point. The
-    config flow must not use it - see `validate_refresh_token`.
+    rotated tokens are written to that entry's own record in the store, never
+    into the config entry. The config flow must not use it - see
+    `validate_refresh_token`.
 
     This can raise SensiConnectionError, AuthenticationError.
     """
 
-    store = storage.Store[dict[str, Any]](hass, STORAGE_VERSION, STORAGE_KEY)
-    persistent_data = await store.async_load()
-    if persistent_data is None:
-        persistent_data = {}
+    if not entry_id:
+        # Without an entry there is nowhere to keep the rotated token, and
+        # Sensi has already spent the old one by the time the reply arrives.
+        raise ValueError("A config entry is required to store refreshed tokens")
 
     # Data can be missing in older installations, use get()
     if refresh_token is None:
-        refresh_token = persistent_data.get(KEY_REFRESH_TOKEN)
+        async with _store_lock(hass):
+            data = await _async_load(_store(hass))
+        record = _records(data, STORE_ENTRIES).get(entry_id)
+        if isinstance(record, dict):
+            refresh_token = record.get(KEY_REFRESH_TOKEN)
         LOGGER.debug("Using stored refresh_token %s", redact_token(refresh_token))
     else:
         LOGGER.debug("Using supplied refresh_token %s", redact_token(refresh_token))
@@ -308,7 +473,7 @@ async def refresh_access_token(
         refresh_token=result[KEY_REFRESH_TOKEN],
     )
     # One writer, so this path and the config flow's cannot drift apart.
-    await async_save_config(hass, config)
+    await async_save_config(hass, entry_id, config)
 
     return config
 

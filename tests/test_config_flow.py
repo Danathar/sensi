@@ -11,6 +11,7 @@ import voluptuous as vol
 
 from custom_components.sensi import config_flow
 from custom_components.sensi.auth import (
+    STORE_PENDING,
     AuthenticationConfig,
     AuthenticationError,
     SensiConnectionError,
@@ -617,7 +618,7 @@ class TestReauthForEntriesUpstreamKeyedDifferently:
 
         assert result2["type"] == FlowResultType.ABORT
         assert result2["reason"] == "reauth_successful"
-        mock_save.assert_called_once_with(hass, self._VALIDATED)
+        mock_save.assert_called_once_with(hass, entry.entry_id, self._VALIDATED)
         # The store holds the token; the entry keeps no copy of it.
         assert entry.data == {}
         assert entry.unique_id == "12345"
@@ -734,8 +735,7 @@ class TestReauthForEntriesUpstreamKeyedDifferently:
 class TestCredentialsReachDiskOnlyOnAcceptance:
     """Validating a token must not commit it.
 
-    STORAGE_KEY is the domain, so there is exactly one credential store for
-    the whole integration, and `get_stored_config` is what `async_setup_entry`
+    The store is what `get_stored_config`, and so `async_setup_entry`,
     reads. Validating through `refresh_access_token` wrote the candidate's
     tokens there before the flow had looked at the account, so a reauth the
     flow *rejected* as wrong_account still left the other account's
@@ -825,7 +825,8 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
 
         assert result2["type"] == FlowResultType.ABORT
         assert result2["reason"] == "reauth_successful"
-        mock_save.assert_called_once_with(hass, self._VALIDATED_A)
+        # Written to this entry's own record, not to any other entry's.
+        mock_save.assert_called_once_with(hass, entry.entry_id, self._VALIDATED_A)
         # The store holds the token; the entry keeps no copy of it.
         assert entry.data == {}
 
@@ -860,7 +861,9 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
                 "custom_components.sensi.config_flow.validate_refresh_token",
                 return_value=self._VALIDATED_A,
             ),
-            patch("custom_components.sensi.config_flow.async_save_config") as mock_save,
+            patch(
+                "custom_components.sensi.config_flow.async_save_pending_config"
+            ) as mock_save,
             patch("custom_components.sensi.async_setup_entry", return_value=True),
         ):
             result2 = await hass.config_entries.flow.async_configure(
@@ -889,7 +892,9 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
             patch(
                 "custom_components.sensi.config_flow.validate_refresh_token"
             ) as mock_validate,
-            patch("custom_components.sensi.config_flow.async_save_config") as mock_save,
+            patch(
+                "custom_components.sensi.config_flow.async_save_pending_config"
+            ) as mock_save,
         ):
             result = await hass.config_entries.flow.async_init(
                 SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -925,7 +930,9 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
                 "custom_components.sensi.config_flow.validate_refresh_token",
                 return_value=self._VALIDATED_B,
             ),
-            patch("custom_components.sensi.config_flow.async_save_config") as mock_save,
+            patch(
+                "custom_components.sensi.config_flow.async_save_pending_config"
+            ) as mock_save,
         ):
             result2 = await hass.config_entries.flow.async_configure(
                 result["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_b"}
@@ -985,8 +992,10 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
             await hass.config_entries.async_unload(entry.entry_id)
 
         assert entry.unique_id == "user123"
-        assert hass_storage[SENSI_DOMAIN]["data"]["user_id"] == "user123"
-        assert (await get_stored_config(hass, entry.unique_id)) == self._VALIDATED_A
+        # Only A's tokens were parked, and A's entry claims them.
+        assert set(hass_storage[SENSI_DOMAIN]["data"][STORE_PENDING]) == {"user123"}
+        stored = await get_stored_config(hass, entry.entry_id, entry.unique_id)
+        assert stored == self._VALIDATED_A
         assert result_b["type"] == FlowResultType.ABORT
         assert result_b["reason"] == "single_instance_allowed"
 
@@ -1011,7 +1020,7 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
         b_answered = asyncio.Event()
         b_saved = asyncio.Event()
         a_done = asyncio.Event()
-        save = config_flow.async_save_config
+        save = config_flow.async_save_pending_config
 
         async def validate(_hass, token):
             if token == "typed_b":
@@ -1044,7 +1053,7 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
                 side_effect=validate,
             ),
             patch(
-                "custom_components.sensi.config_flow.async_save_config",
+                "custom_components.sensi.config_flow.async_save_pending_config",
                 side_effect=save_in_the_gap,
             ),
         ):
@@ -1065,8 +1074,10 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
 
         assert result_a["type"] == FlowResultType.CREATE_ENTRY
         assert entry.unique_id == "user123"
-        assert hass_storage[SENSI_DOMAIN]["data"]["user_id"] == "user123"
-        assert (await get_stored_config(hass, entry.unique_id)) == self._VALIDATED_A
+        # Only A's tokens were parked, and A's entry claims them.
+        assert set(hass_storage[SENSI_DOMAIN]["data"][STORE_PENDING]) == {"user123"}
+        stored = await get_stored_config(hass, entry.entry_id, entry.unique_id)
+        assert stored == self._VALIDATED_A
         assert result_b["type"] == FlowResultType.ABORT
         assert result_b["reason"] == "single_instance_allowed"
 
@@ -1099,7 +1110,7 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
                 return_value=self._VALIDATED_A,
             ),
             patch(
-                "custom_components.sensi.config_flow.async_save_config",
+                "custom_components.sensi.config_flow.async_save_pending_config",
                 side_effect=failure,
             ),
             pytest.raises(type(failure)),
@@ -1114,7 +1125,9 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
                 "custom_components.sensi.config_flow.validate_refresh_token",
                 return_value=self._VALIDATED_B,
             ),
-            patch("custom_components.sensi.config_flow.async_save_config") as mock_save,
+            patch(
+                "custom_components.sensi.config_flow.async_save_pending_config"
+            ) as mock_save,
             patch("custom_components.sensi.async_setup_entry", return_value=True),
         ):
             result_b = await hass.config_entries.flow.async_configure(
@@ -1217,8 +1230,10 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
 
         assert result_a["type"] == FlowResultType.CREATE_ENTRY
         assert entry.unique_id == "user123"
-        assert hass_storage[SENSI_DOMAIN]["data"]["user_id"] == "user123"
-        assert (await get_stored_config(hass, entry.unique_id)) == self._VALIDATED_A
+        # Only A's tokens were parked, and A's entry claims them.
+        assert set(hass_storage[SENSI_DOMAIN]["data"][STORE_PENDING]) == {"user123"}
+        stored = await get_stored_config(hass, entry.entry_id, entry.unique_id)
+        assert stored == self._VALIDATED_A
         assert not hass.data[config_flow._SAVE_CLAIMS]
 
 
