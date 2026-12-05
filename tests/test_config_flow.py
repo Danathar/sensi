@@ -590,6 +590,39 @@ class TestReauthForEntriesUpstreamKeyedDifferently:
         [None, "someone@example.com"],
         ids=["no_unique_id", "keyed_by_login"],
     )
+    async def test_an_account_another_entry_holds_is_refused(
+        self, hass: HomeAssistant, unique_id: str | None
+    ):
+        """Re-keying would make a second copy of an account already set up."""
+        MockConfigEntry(
+            domain=SENSI_DOMAIN, data={}, unique_id=self._VALIDATED.user_id
+        ).add_to_hass(hass)
+        entry = self._stale_entry(hass, unique_id=unique_id)
+        result = await entry.start_reauth_flow(hass)
+
+        with (
+            patch(
+                "custom_components.sensi.config_flow.validate_refresh_token",
+                return_value=self._VALIDATED,
+            ),
+            patch("custom_components.sensi.config_flow.async_save_config") as mock_save,
+        ):
+            result2 = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONFIG_REFRESH_TOKEN: "typed"}
+            )
+
+        assert result2["type"] == FlowResultType.FORM
+        assert result2["step_id"] == "reauth_confirm"
+        assert result2["errors"] == {"base": "already_configured"}
+        mock_save.assert_not_called()
+        assert entry.unique_id == unique_id
+        assert entry.data == {CONFIG_REFRESH_TOKEN: "old_token"}
+
+    @pytest.mark.parametrize(
+        "unique_id",
+        [None, "someone@example.com"],
+        ids=["no_unique_id", "keyed_by_login"],
+    )
     async def test_a_confirmed_account_becomes_the_entry_key(
         self, hass: HomeAssistant, unique_id: str | None
     ):
@@ -1191,12 +1224,17 @@ class TestAccountsWithoutAUserId:
         user_id=None,
     )
 
-    async def _add(self, hass: HomeAssistant, flow_id: str):
-        """Submit a token that validates as an account with no user_id."""
+    async def _add(
+        self,
+        hass: HomeAssistant,
+        flow_id: str,
+        validated: AuthenticationConfig = _UNNAMED,
+    ):
+        """Submit a token, by default one for an account with no user_id."""
         with (
             patch(
                 "custom_components.sensi.config_flow.validate_refresh_token",
-                return_value=self._UNNAMED,
+                return_value=validated,
             ),
             patch(
                 "custom_components.sensi.config_flow.async_save_pending_config"
@@ -1229,6 +1267,44 @@ class TestAccountsWithoutAUserId:
         )
 
         result, mock_save = await self._add(hass, flow["flow_id"])
+
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        mock_save.assert_called_once_with(hass, self._UNNAMED)
+
+    async def test_a_named_account_is_added_next_to_an_unnamed_one(
+        self, hass: HomeAssistant
+    ):
+        """Only a second unnamed account would share the parked record."""
+        MockConfigEntry(domain=SENSI_DOMAIN, data={}, unique_id=None).add_to_hass(hass)
+        flow = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        named = AuthenticationConfig(
+            refresh_token="named_rotated",
+            access_token="named_access",
+            expires_at=123.0,
+            user_id="user123",
+        )
+
+        result, mock_save = await self._add(hass, flow["flow_id"], named)
+
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        mock_save.assert_called_once_with(hass, named)
+
+    async def test_it_is_added_while_a_named_account_is_being_added(
+        self, hass: HomeAssistant
+    ):
+        """An open flow for a named account does not use the "" record."""
+        flow_a = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        flow_b = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        open_flow = hass.config_entries.flow._progress[flow_a["flow_id"]]
+        open_flow.context["unique_id"] = "user123"
+
+        result, mock_save = await self._add(hass, flow_b["flow_id"])
 
         assert result["type"] == FlowResultType.CREATE_ENTRY
         mock_save.assert_called_once_with(hass, self._UNNAMED)

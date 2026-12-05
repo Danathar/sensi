@@ -81,6 +81,15 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
             for flow in self._async_in_progress(include_uninitialized=True)
         )
 
+    def _held_by_another_entry(self, user_id: str | None, entry_id: str) -> bool:
+        """Return whether an entry other than entry_id is keyed by this user_id."""
+        if not user_id:
+            return False
+        holder = self.hass.config_entries.async_entry_for_domain_unique_id(
+            SENSI_DOMAIN, user_id
+        )
+        return holder is not None and holder.entry_id != entry_id
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
@@ -167,6 +176,13 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
                     # The token is valid but belongs to a different Sensi
                     # account. Accepting it would silently repoint this entry.
                     errors = {"base": "wrong_account"}
+                elif self._held_by_another_entry(
+                    result.config.user_id, existing_entry.entry_id
+                ):
+                    # Only reachable for an entry not keyed by a user_id:
+                    # re-keying it would make a second copy of an account
+                    # that is already set up.
+                    errors = {"base": "already_configured"}
                 else:
                     # Only now, with the account confirmed to be this entry's,
                     # do the new credentials reach disk.

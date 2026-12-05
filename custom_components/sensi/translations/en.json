@@ -17,6 +17,7 @@
       }
     },
     "error": {
+      "already_configured": "This Sensi account is already configured",
       "cannot_connect": "Failed to connect",
       "invalid_auth": "Invalid authentication",
       "unknown": "Unexpected error",
