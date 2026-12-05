@@ -193,10 +193,11 @@ def _adopt_stored_user_id(
     of that was to remove the integration and add it again.
 
     The record belongs to this entry: it is keyed by the entry's entry_id.
-    The one case left is an install that predates `single_config_entry` and
-    has two entries, the first of which took over the old single-account
-    record; if another entry already holds this user_id, leave this one as
-    it is and say so, rather than hand Home Assistant a duplicate unique_id.
+    The one case left is an install with two entries for the same account
+    from before upstream keyed entries by user_id, the first of which took
+    over the old single-account record; if another entry already holds this
+    user_id, leave this one as it is and say so, rather than hand Home
+    Assistant a duplicate unique_id.
     """
     if is_user_id(entry.unique_id) or not config.user_id:
         return

@@ -21,8 +21,16 @@ import json
 from pathlib import Path
 import re
 
-from custom_components.sensi.auth import is_user_id
-from custom_components.sensi.const import SENSI_DOMAIN
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.sensi.auth import (
+    AuthenticationError,
+    get_stored_config,
+    is_user_id,
+)
+from custom_components.sensi.const import CONFIG_REFRESH_TOKEN, SENSI_DOMAIN
+from homeassistant.core import HomeAssistant
 
 _ROOT = Path(__file__).resolve().parent.parent
 _README = _ROOT / "README.md"
@@ -109,3 +117,47 @@ def test_the_older_entry_cut_over_is_the_one_the_code_tells_apart() -> None:
     assert not is_user_id("someone@example.com")
     assert not is_user_id(None)
     assert is_user_id("0123456789abcdef")
+
+
+def test_the_token_paragraph_says_where_each_version_keeps_it() -> None:
+    """The section no longer says both use "the same credential store".
+
+    Upstream v2.3.0 moved the tokens into the config entry. This fork keeps
+    them in `.storage/sensi`, one record per entry, and never in the entry,
+    so only a token from upstream v2.2.4 or earlier carries over.
+    """
+    section = _section()
+
+    assert "same credential store" not in section
+    assert "From upstream v2.2.4 or earlier it does" in section
+    assert "Upstream v2.3.0 moved the tokens into the config entry." in section
+    assert "asks you to reauthenticate once" in section
+
+
+async def test_an_entry_from_upstream_v2_3_is_sent_to_reauth(
+    hass: HomeAssistant,
+) -> None:
+    """'after switching from v2.3.0 Home Assistant asks you to reauthenticate'.
+
+    Upstream v2.3.0 keeps the tokens in the entry under `auth_response` and
+    deletes `.storage/sensi`. This fork does not read the entry's copy, so
+    setup finds no record and raises AuthenticationError, which Home
+    Assistant turns into a reauth flow.
+    """
+    entry = MockConfigEntry(
+        domain=SENSI_DOMAIN,
+        unique_id="upstream_user",
+        data={
+            CONFIG_REFRESH_TOKEN: "upstream_refresh",
+            "auth_response": {
+                "user_id": "upstream_user",
+                "access_token": "upstream_access",
+                "expires_at": 0,
+                "refresh_token": "upstream_refresh",
+            },
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with pytest.raises(AuthenticationError):
+        await get_stored_config(hass, entry.entry_id, entry.unique_id)

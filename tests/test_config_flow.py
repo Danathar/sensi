@@ -9,7 +9,6 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 import voluptuous as vol
 
-from custom_components.sensi import config_flow
 from custom_components.sensi.auth import (
     STORE_PENDING,
     AuthenticationConfig,
@@ -591,6 +590,39 @@ class TestReauthForEntriesUpstreamKeyedDifferently:
         [None, "someone@example.com"],
         ids=["no_unique_id", "keyed_by_login"],
     )
+    async def test_an_account_another_entry_holds_is_refused(
+        self, hass: HomeAssistant, unique_id: str | None
+    ):
+        """Re-keying would make a second copy of an account already set up."""
+        MockConfigEntry(
+            domain=SENSI_DOMAIN, data={}, unique_id=self._VALIDATED.user_id
+        ).add_to_hass(hass)
+        entry = self._stale_entry(hass, unique_id=unique_id)
+        result = await entry.start_reauth_flow(hass)
+
+        with (
+            patch(
+                "custom_components.sensi.config_flow.validate_refresh_token",
+                return_value=self._VALIDATED,
+            ),
+            patch("custom_components.sensi.config_flow.async_save_config") as mock_save,
+        ):
+            result2 = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONFIG_REFRESH_TOKEN: "typed"}
+            )
+
+        assert result2["type"] == FlowResultType.FORM
+        assert result2["step_id"] == "reauth_confirm"
+        assert result2["errors"] == {"base": "already_configured"}
+        mock_save.assert_not_called()
+        assert entry.unique_id == unique_id
+        assert entry.data == {CONFIG_REFRESH_TOKEN: "old_token"}
+
+    @pytest.mark.parametrize(
+        "unique_id",
+        [None, "someone@example.com"],
+        ids=["no_unique_id", "keyed_by_login"],
+    )
     async def test_a_confirmed_account_becomes_the_entry_key(
         self, hass: HomeAssistant, unique_id: str | None
     ):
@@ -876,54 +908,18 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
         # The store holds the token; the entry keeps no copy of it.
         assert result2["data"] == {}
 
-    async def test_a_second_setup_never_gets_as_far_as_validating(
+    async def test_a_second_account_can_be_added(
         self, hass: HomeAssistant, entry: MockConfigEntry
     ):
-        """manifest.json sets single_config_entry, so the form never opens.
+        """With one account set up, a different account gets its own entry.
 
-        This is why the store cannot be rewritten by re-adding an account that
-        is already set up: the flow aborts before any token is exchanged. The
-        save in async_step_user is still placed after
-        `_abort_if_unique_id_configured` rather than before it, so the
-        ordering does not depend on that manifest flag staying set - but this
-        is the route the flag closes, and it is worth pinning that it does.
-        """
-        with (
-            patch(
-                "custom_components.sensi.config_flow.validate_refresh_token"
-            ) as mock_validate,
-            patch(
-                "custom_components.sensi.config_flow.async_save_pending_config"
-            ) as mock_save,
-        ):
-            result = await hass.config_entries.flow.async_init(
-                SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
-            )
-
-        assert result["type"] == FlowResultType.ABORT
-        assert result["reason"] == "single_instance_allowed"
-        mock_validate.assert_not_called()
-        mock_save.assert_not_called()
-
-    async def test_an_entry_added_mid_validation_blocks_the_save(
-        self, hass: HomeAssistant
-    ):
-        """A form opened before the only entry existed must not commit (#325).
-
-        single_config_entry only stops the form opening. A flow whose form was
-        already open when another flow created the entry still reaches the
-        save, and the store is shared, so it would overwrite that entry's
-        credentials with another account's.
+        The new account's tokens are parked under its own user_id, so the
+        existing entry's record is not touched.
         """
         result = await hass.config_entries.flow.async_init(
             SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
         )
-        MockConfigEntry(
-            domain=SENSI_DOMAIN,
-            data={CONFIG_REFRESH_TOKEN: "a_rotated"},
-            unique_id="user123",
-            title=SENSI_NAME,
-        ).add_to_hass(hass)
+        assert result["type"] == FlowResultType.FORM
 
         with (
             patch(
@@ -933,36 +929,109 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
             patch(
                 "custom_components.sensi.config_flow.async_save_pending_config"
             ) as mock_save,
+            patch("custom_components.sensi.async_setup_entry", return_value=True),
         ):
             result2 = await hass.config_entries.flow.async_configure(
                 result["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_b"}
             )
+            await hass.async_block_till_done()
+
+        assert result2["type"] == FlowResultType.CREATE_ENTRY
+        assert result2["result"].unique_id == "someone_else"
+        assert result2["data"] == {}
+        mock_save.assert_called_once_with(hass, self._VALIDATED_B)
+        entries = hass.config_entries.async_entries(SENSI_DOMAIN)
+        assert {e.unique_id for e in entries} == {"user123", "someone_else"}
+
+    async def test_the_same_account_again_is_refused_before_the_save(
+        self, hass: HomeAssistant, entry: MockConfigEntry
+    ):
+        """Adding an account that is already set up leaves its tokens alone.
+
+        The save in async_step_user comes after
+        `_abort_if_unique_id_configured`, so the abort happens before the
+        store is written.
+        """
+        result = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+
+        with (
+            patch(
+                "custom_components.sensi.config_flow.validate_refresh_token",
+                return_value=self._VALIDATED_A,
+            ),
+            patch(
+                "custom_components.sensi.config_flow.async_save_pending_config"
+            ) as mock_save,
+        ):
+            result2 = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_a"}
+            )
 
         assert result2["type"] == FlowResultType.ABORT
-        assert result2["reason"] == "single_instance_allowed"
-        # Home Assistant's own translation of the abort, not a copy shipped here.
-        assert result2["translation_domain"] == "homeassistant"
+        assert result2["reason"] == "already_configured"
+        mock_save.assert_not_called()
+        assert len(hass.config_entries.async_entries(SENSI_DOMAIN)) == 1
+
+    async def test_an_entry_added_mid_validation_blocks_the_save(
+        self, hass: HomeAssistant
+    ):
+        """A form opened before the account was set up must not commit (#325).
+
+        The entry for the same account appears while this flow is waiting on
+        its token exchange. The flow must find it after validating and leave
+        that entry's credentials alone.
+        """
+        result = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        MockConfigEntry(
+            domain=SENSI_DOMAIN,
+            data={},
+            unique_id="user123",
+            title=SENSI_NAME,
+        ).add_to_hass(hass)
+
+        with (
+            patch(
+                "custom_components.sensi.config_flow.validate_refresh_token",
+                return_value=self._VALIDATED_A,
+            ),
+            patch(
+                "custom_components.sensi.config_flow.async_save_pending_config"
+            ) as mock_save,
+        ):
+            result2 = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_a"}
+            )
+
+        assert result2["type"] == FlowResultType.ABORT
+        assert result2["reason"] == "already_configured"
         mock_save.assert_not_called()
 
-    async def test_a_flow_aborted_mid_validation_leaves_the_store_alone(
+    async def test_two_accounts_added_at_once_keep_their_own_tokens(
         self, hass: HomeAssistant, hass_storage
     ):
-        """Two add-integration dialogs submitted together (#325).
+        """Two add-integration dialogs for different accounts, submitted together.
 
-        Flow A creates the only allowed entry while flow B is still waiting
-        on its token exchange. Home Assistant aborts B, but B's step resumes
-        afterwards; it must not write B's tokens over A's.
+        Both token exchanges answer at the same moment, so both flows save at
+        the same time. Each account's tokens are parked under its own user_id
+        and every change to the store holds one lock, so neither save can
+        write back a copy without the other's record. This is why the user
+        step no longer needs the claim that used to let only one flow save.
         """
-        user = {"source": config_entries.SOURCE_USER}
-        flow_a = await hass.config_entries.flow.async_init(SENSI_DOMAIN, context=user)
-        flow_b = await hass.config_entries.flow.async_init(SENSI_DOMAIN, context=user)
-        b_answered = asyncio.Event()
+        flow_a = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        flow_b = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        answer = asyncio.Event()
 
         async def validate(_hass, token):
-            if token == "typed_b":
-                await b_answered.wait()  # token round-trip still in flight
-                return self._VALIDATED_B
-            return self._VALIDATED_A
+            await answer.wait()  # both round-trips in flight together
+            return self._VALIDATED_B if token == "typed_b" else self._VALIDATED_A
 
         with (
             patch("custom_components.sensi.async_setup_entry", return_value=True),
@@ -972,42 +1041,53 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
                 side_effect=validate,
             ),
         ):
+            task_a = hass.async_create_task(
+                hass.config_entries.flow.async_configure(
+                    flow_a["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_a"}
+                )
+            )
             task_b = hass.async_create_task(
                 hass.config_entries.flow.async_configure(
                     flow_b["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_b"}
                 )
             )
             await asyncio.sleep(0)
-            result_a = await hass.config_entries.flow.async_configure(
-                flow_a["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_a"}
-            )
+            answer.set()
+            result_a, result_b = await asyncio.gather(task_a, task_b)
+            await hass.async_block_till_done()
+
             assert result_a["type"] == FlowResultType.CREATE_ENTRY
-            assert flow_b["flow_id"] not in {
-                flow["flow_id"] for flow in hass.config_entries.flow.async_progress()
+            assert result_b["type"] == FlowResultType.CREATE_ENTRY
+            # Both parked records survived the other flow's save.
+            assert set(hass_storage[SENSI_DOMAIN]["data"][STORE_PENDING]) == {
+                "user123",
+                "someone_else",
             }
-            b_answered.set()
-            # Held rather than raised, so the store is checked first.
-            (result_b,) = await asyncio.gather(task_b, return_exceptions=True)
-            (entry,) = hass.config_entries.async_entries(SENSI_DOMAIN)
-            await hass.config_entries.async_unload(entry.entry_id)
+            entries = {
+                e.unique_id: e for e in hass.config_entries.async_entries(SENSI_DOMAIN)
+            }
+            assert set(entries) == {"user123", "someone_else"}
+            stored_a = await get_stored_config(
+                hass, entries["user123"].entry_id, "user123"
+            )
+            stored_b = await get_stored_config(
+                hass, entries["someone_else"].entry_id, "someone_else"
+            )
+            for entry in entries.values():
+                await hass.config_entries.async_unload(entry.entry_id)
 
-        assert entry.unique_id == "user123"
-        # Only A's tokens were parked, and A's entry claims them.
-        assert set(hass_storage[SENSI_DOMAIN]["data"][STORE_PENDING]) == {"user123"}
-        stored = await get_stored_config(hass, entry.entry_id, entry.unique_id)
-        assert stored == self._VALIDATED_A
-        assert result_b["type"] == FlowResultType.ABORT
-        assert result_b["reason"] == "single_instance_allowed"
+        assert stored_a == self._VALIDATED_A
+        assert stored_b == self._VALIDATED_B
 
-    async def test_a_flow_validated_after_the_first_save_leaves_the_store_alone(
+    async def test_a_second_flow_for_the_same_account_leaves_the_store_alone(
         self, hass: HomeAssistant, hass_storage
     ):
-        """The rest of #325: flow B answers after A saved, before A's entry.
+        """Flow B, for A's account, answers after A's step returned (#325).
 
         Home Assistant adds A's entry only after awaits of its own once A's
-        step returns, so B finds no entry at that point and used to save B's
-        tokens over the ones A had just written. A's entry then won, and its
-        next setup found another account's credentials.
+        step returns, so B finds no entry at that point. A's flow is still
+        open then, with this account's user_id as its unique_id, so
+        `async_set_unique_id` refuses B before it can save over A's tokens.
         """
         # A context each: Home Assistant keeps the dict it is given, and
         # async_set_unique_id writes into it.
@@ -1018,32 +1098,27 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
             SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
         )
         b_answered = asyncio.Event()
-        b_saved = asyncio.Event()
-        a_done = asyncio.Event()
-        save = config_flow.async_save_pending_config
+        add = hass.config_entries.async_add
+        same_account_again = AuthenticationConfig(
+            refresh_token="a_rotated_again",
+            access_token="a_access_again",
+            expires_at=789.0,
+            user_id="user123",
+        )
 
         async def validate(_hass, token):
-            if token == "typed_b":
+            if token == "typed_again":
                 await b_answered.wait()
-                return self._VALIDATED_B
+                return same_account_again
             return self._VALIDATED_A
 
-        async def save_in_the_gap(hass_, config):
-            await save(hass_, config)
-            if config.user_id == "user123":
-                # A has saved and its entry does not exist yet: let B answer,
-                # and go on once B has either saved or given up.
-                assert not hass.config_entries.async_entries(SENSI_DOMAIN)
-                b_answered.set()
-                saved = asyncio.ensure_future(b_saved.wait())
-                await asyncio.wait(
-                    {saved, task_b}, timeout=5, return_when="FIRST_COMPLETED"
-                )
-                saved.cancel()
-            else:
-                # Hold B here so A's entry is the one that gets added.
-                b_saved.set()
-                await a_done.wait()
+        async def add_after_b(entry):
+            # A's step has returned and its entry is not added yet: let B
+            # answer, and add A's entry only once B is done.
+            assert not hass.config_entries.async_entries(SENSI_DOMAIN)
+            b_answered.set()
+            await asyncio.wait({task_b}, timeout=5)
+            await add(entry)
 
         with (
             patch("custom_components.sensi.async_setup_entry", return_value=True),
@@ -1052,21 +1127,17 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
                 "custom_components.sensi.config_flow.validate_refresh_token",
                 side_effect=validate,
             ),
-            patch(
-                "custom_components.sensi.config_flow.async_save_pending_config",
-                side_effect=save_in_the_gap,
-            ),
+            patch.object(hass.config_entries, "async_add", side_effect=add_after_b),
         ):
             task_b = hass.async_create_task(
                 hass.config_entries.flow.async_configure(
-                    flow_b["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_b"}
+                    flow_b["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_again"}
                 )
             )
             await asyncio.sleep(0)
             result_a = await hass.config_entries.flow.async_configure(
                 flow_a["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_a"}
             )
-            a_done.set()
             # Held rather than raised, so the store is checked first.
             (result_b,) = await asyncio.gather(task_b, return_exceptions=True)
             (entry,) = hass.config_entries.async_entries(SENSI_DOMAIN)
@@ -1074,20 +1145,18 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
 
         assert result_a["type"] == FlowResultType.CREATE_ENTRY
         assert entry.unique_id == "user123"
+        assert result_b["type"] == FlowResultType.ABORT
+        assert result_b["reason"] == "already_in_progress"
         # Only A's tokens were parked, and A's entry claims them.
         assert set(hass_storage[SENSI_DOMAIN]["data"][STORE_PENDING]) == {"user123"}
         stored = await get_stored_config(hass, entry.entry_id, entry.unique_id)
         assert stored == self._VALIDATED_A
-        assert result_b["type"] == FlowResultType.ABORT
-        assert result_b["reason"] == "single_instance_allowed"
 
     @pytest.mark.parametrize(
         "failure",
         [
             OSError("disk full"),
             # A closed browser tab cancels the websocket handler mid-save.
-            # CancelledError is not an Exception, so only BaseException in
-            # the save's except clause releases the claim for it.
             asyncio.CancelledError(),
         ],
         ids=["error", "cancelled"],
@@ -1095,11 +1164,10 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
     async def test_an_abandoned_save_does_not_block_the_next_flow(
         self, hass: HomeAssistant, failure: BaseException
     ):
-        """A flow whose save failed leaves no claim behind, even while it is open.
+        """A flow whose save failed does not stop another account being added.
 
-        Flow A stays open on purpose: closing it would release the claim
-        through async_remove, which test_a_closed_dialog_releases_its_claim
-        covers, and this test would then pass without the release on failure.
+        Flow A stays open on purpose, so nothing about it being removed can
+        be what lets flow B through.
         """
         user = {"source": config_entries.SOURCE_USER}
         flow_a = await hass.config_entries.flow.async_init(SENSI_DOMAIN, context=user)
@@ -1138,103 +1206,163 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
         assert result_b["type"] == FlowResultType.CREATE_ENTRY
         mock_save.assert_called_once_with(hass, self._VALIDATED_B)
 
-    async def test_a_closed_dialog_releases_its_claim(self, hass: HomeAssistant):
-        """A claim lasts only as long as the flow that made it."""
-        user = {"source": config_entries.SOURCE_USER}
-        flow_a = await hass.config_entries.flow.async_init(SENSI_DOMAIN, context=user)
-        claims = hass.data.setdefault(config_flow._SAVE_CLAIMS, set())
-        claims.add(flow_a["flow_id"])
 
-        hass.config_entries.flow.async_abort(flow_a["flow_id"])
+@pytest.mark.usefixtures("enable_custom_integrations")
+class TestAccountsWithoutAUserId:
+    """An account the token endpoint does not name can only be added alone.
 
-        assert flow_a["flow_id"] not in claims
+    Tokens for an entry that does not exist yet are parked under the
+    account's user_id. Without one they are parked under "", so two such
+    accounts would share one record and the second save would replace the
+    first account's tokens.
+    """
 
-    async def test_a_refused_flow_leaves_the_holders_claim_alone(
+    _UNNAMED = AuthenticationConfig(
+        refresh_token="unnamed_rotated",
+        access_token="unnamed_access",
+        expires_at=123.0,
+        user_id=None,
+    )
+
+    async def _add(
+        self,
+        hass: HomeAssistant,
+        flow_id: str,
+        validated: AuthenticationConfig = _UNNAMED,
+    ):
+        """Submit a token, by default one for an account with no user_id."""
+        with (
+            patch(
+                "custom_components.sensi.config_flow.validate_refresh_token",
+                return_value=validated,
+            ),
+            patch(
+                "custom_components.sensi.config_flow.async_save_pending_config"
+            ) as mock_save,
+            patch("custom_components.sensi.async_setup_entry", return_value=True),
+        ):
+            result = await hass.config_entries.flow.async_configure(
+                flow_id, {CONFIG_REFRESH_TOKEN: "typed"}
+            )
+            await hass.async_block_till_done()
+        return result, mock_save
+
+    async def test_it_is_added_when_it_is_the_only_one(self, hass: HomeAssistant):
+        """The first account without a user_id is set up as before."""
+        flow = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+
+        result, mock_save = await self._add(hass, flow["flow_id"])
+
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        mock_save.assert_called_once_with(hass, self._UNNAMED)
+
+    async def test_it_is_added_next_to_a_named_account(self, hass: HomeAssistant):
+        """A named account's tokens are parked under its user_id, so no clash."""
+        named = MockConfigEntry(domain=SENSI_DOMAIN, data={}, unique_id="user123")
+        named.add_to_hass(hass)
+        flow = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+
+        result, mock_save = await self._add(hass, flow["flow_id"])
+
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        mock_save.assert_called_once_with(hass, self._UNNAMED)
+
+    async def test_a_named_account_is_added_next_to_an_unnamed_one(
         self, hass: HomeAssistant
     ):
-        """Removing a flow releases its own claim and no other.
+        """Only a second unnamed account would share the parked record."""
+        MockConfigEntry(domain=SENSI_DOMAIN, data={}, unique_id=None).add_to_hass(hass)
+        flow = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        named = AuthenticationConfig(
+            refresh_token="named_rotated",
+            access_token="named_access",
+            expires_at=123.0,
+            user_id="user123",
+        )
 
-        The flow that loses the race is refused, and so removed, while the
-        winner is still saving; if its removal emptied the set, a third flow
-        could reach the save in the winner's gap.
-        """
-        user = {"source": config_entries.SOURCE_USER}
-        flow_a = await hass.config_entries.flow.async_init(SENSI_DOMAIN, context=user)
-        flow_b = await hass.config_entries.flow.async_init(SENSI_DOMAIN, context=user)
-        claims = hass.data.setdefault(config_flow._SAVE_CLAIMS, set())
-        claims.add(flow_a["flow_id"])
+        result, mock_save = await self._add(hass, flow["flow_id"], named)
 
-        hass.config_entries.flow.async_abort(flow_b["flow_id"])
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        mock_save.assert_called_once_with(hass, named)
 
-        assert claims == {flow_a["flow_id"]}
-
-    async def test_the_claim_outlives_the_step_until_the_entry_exists(
-        self, hass: HomeAssistant, hass_storage
+    async def test_it_is_added_while_a_named_account_is_being_added(
+        self, hass: HomeAssistant
     ):
-        """Flow B answers after A's step returned, before A's entry is added.
-
-        This is the gap the claim exists for: Home Assistant finishes A's flow
-        and adds its entry with awaits of its own after the step returns, and
-        only then removes the flow. A claim released when the step returns
-        would let B find neither an entry nor a claim, and save B's tokens
-        over A's.
-        """
-        # A context each: Home Assistant keeps the dict it is given, and
-        # async_set_unique_id writes into it.
+        """An open flow for a named account does not use the "" record."""
         flow_a = await hass.config_entries.flow.async_init(
             SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
         )
         flow_b = await hass.config_entries.flow.async_init(
             SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
         )
-        b_answered = asyncio.Event()
-        add = hass.config_entries.async_add
+        open_flow = hass.config_entries.flow._progress[flow_a["flow_id"]]
+        open_flow.context["unique_id"] = "user123"
 
-        async def validate(_hass, token):
-            if token == "typed_b":
-                await b_answered.wait()
-                return self._VALIDATED_B
-            return self._VALIDATED_A
+        result, mock_save = await self._add(hass, flow_b["flow_id"])
 
-        async def add_after_b(entry):
-            # A's step has returned and its entry is not added yet: let B
-            # answer, and add A's entry only once B is done.
-            assert not hass.config_entries.async_entries(SENSI_DOMAIN)
-            b_answered.set()
-            await asyncio.wait({task_b}, timeout=5)
-            await add(entry)
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        mock_save.assert_called_once_with(hass, self._UNNAMED)
 
-        with (
-            patch("custom_components.sensi.async_setup_entry", return_value=True),
-            patch("custom_components.sensi.async_unload_entry", return_value=True),
-            patch(
-                "custom_components.sensi.config_flow.validate_refresh_token",
-                side_effect=validate,
-            ),
-            patch.object(hass.config_entries, "async_add", side_effect=add_after_b),
-        ):
-            task_b = hass.async_create_task(
-                hass.config_entries.flow.async_configure(
-                    flow_b["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_b"}
-                )
-            )
-            await asyncio.sleep(0)
-            result_a = await hass.config_entries.flow.async_configure(
-                flow_a["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_a"}
-            )
-            # Home Assistant aborts B from outside its step while A finishes,
-            # so B's own result may be an UnknownFlow; the store is the check.
-            await asyncio.gather(task_b, return_exceptions=True)
-            (entry,) = hass.config_entries.async_entries(SENSI_DOMAIN)
-            await hass.config_entries.async_unload(entry.entry_id)
+    async def test_it_is_refused_next_to_another_unnamed_entry(
+        self, hass: HomeAssistant
+    ):
+        """An entry without a unique_id would share the parked record."""
+        MockConfigEntry(domain=SENSI_DOMAIN, data={}, unique_id=None).add_to_hass(hass)
+        flow = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
 
-        assert result_a["type"] == FlowResultType.CREATE_ENTRY
-        assert entry.unique_id == "user123"
-        # Only A's tokens were parked, and A's entry claims them.
-        assert set(hass_storage[SENSI_DOMAIN]["data"][STORE_PENDING]) == {"user123"}
-        stored = await get_stored_config(hass, entry.entry_id, entry.unique_id)
-        assert stored == self._VALIDATED_A
-        assert not hass.data[config_flow._SAVE_CLAIMS]
+        result, mock_save = await self._add(hass, flow["flow_id"])
+
+        assert result["type"] == FlowResultType.ABORT
+        assert result["reason"] == "account_not_identified"
+        mock_save.assert_not_called()
+
+    async def test_it_is_refused_while_another_unnamed_one_is_being_added(
+        self, hass: HomeAssistant
+    ):
+        """A flow that has learnt its account has no user_id counts too.
+
+        Its entry does not exist yet, but its tokens are parked under "".
+        """
+        flow_a = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        flow_b = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        # Where async_set_unique_id leaves flow A once its token came back
+        # without a user_id.
+        open_flow = hass.config_entries.flow._progress[flow_a["flow_id"]]
+        open_flow.context["unique_id"] = None
+
+        result, mock_save = await self._add(hass, flow_b["flow_id"])
+
+        assert result["type"] == FlowResultType.ABORT
+        assert result["reason"] == "account_not_identified"
+        mock_save.assert_not_called()
+
+    async def test_a_flow_that_has_not_validated_yet_does_not_count(
+        self, hass: HomeAssistant
+    ):
+        """An open form whose account is not known yet blocks nothing."""
+        await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        flow_b = await hass.config_entries.flow.async_init(
+            SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+
+        result, mock_save = await self._add(hass, flow_b["flow_id"])
+
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        mock_save.assert_called_once_with(hass, self._UNNAMED)
 
 
 @pytest.mark.parametrize("path", STRINGS_FILES, ids=lambda p: p.name)
@@ -1251,3 +1379,10 @@ def test_every_flow_step_has_strings(path: Path):
         assert CONFIG_REFRESH_TOKEN in step["data"]
         assert step["description"]
     assert "reauth_successful" in config["abort"]
+    # The user step's own aborts. Home Assistant shows the bare key when a
+    # reason has no text here.
+    assert {
+        "already_configured",
+        "already_in_progress",
+        "account_not_identified",
+    } <= set(config["abort"])

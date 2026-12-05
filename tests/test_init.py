@@ -231,6 +231,51 @@ async def test_cleanup_leaves_other_integrations_devices_alone(
     assert device_registry.async_get(other_device.id) is not None
 
 
+async def test_cleanup_leaves_another_sensi_accounts_devices_alone(
+    hass: HomeAssistant, mock_coordinator, mock_device
+) -> None:
+    """One account's cleanup never removes another account's thermostats.
+
+    With two Sensi accounts set up, each entry's client reports only its own
+    account's thermostats. Judged against that list, every device of the
+    other entry would look stale, so cleanup must stay within its own entry.
+    """
+
+    mock_entry = mock_coordinator.config_entry
+    device_registry = dr.async_get(hass)
+    entity_registry = er.async_get(hass)
+
+    other_account = MockConfigEntry(
+        domain=SENSI_DOMAIN, data={}, unique_id="other_account"
+    )
+    other_account.add_to_hass(hass)
+    other_device = device_registry.async_get_or_create(
+        config_entry_id=other_account.entry_id,
+        identifiers={(SENSI_DOMAIN, "other_accounts_thermostat")},
+    )
+    other_entity = entity_registry.async_get_or_create(
+        "climate",
+        SENSI_DOMAIN,
+        "other_accounts_thermostat",
+        config_entry=other_account,
+        device_id=other_device.id,
+    )
+    stale_device = device_registry.async_get_or_create(
+        config_entry_id=mock_entry.entry_id,
+        identifiers={(SENSI_DOMAIN, "removed_from_account")},
+    )
+
+    with patch(
+        "custom_components.sensi.client.SensiClient.get_reported_identifiers",
+        return_value={mock_device.identifier},
+    ):
+        _remove_stale_devices(hass, mock_entry)
+
+    assert device_registry.async_get(stale_device.id) is None
+    assert device_registry.async_get(other_device.id) is not None
+    assert entity_registry.async_get(other_entity.entity_id) is not None
+
+
 @pytest.mark.usefixtures("enable_custom_integrations")
 async def test_an_empty_answer_at_startup_removes_no_devices(
     hass: HomeAssistant, mock_coordinator, mock_auth_data, mock_device
@@ -670,7 +715,7 @@ async def test_setup_leaves_an_entry_unkeyed_when_the_store_has_no_user_id(
 async def test_setup_does_not_take_a_user_id_another_entry_holds(
     hass: HomeAssistant, mock_coordinator, mock_auth_data, caplog
 ) -> None:
-    """Two entries from before single_config_entry: no duplicate unique_id.
+    """Two entries for one account from older upstreams: no duplicate unique_id.
 
     Home Assistant indexes entries by unique_id and logs an error when two
     share one. Leaving the entry as it is loses nothing it had.
