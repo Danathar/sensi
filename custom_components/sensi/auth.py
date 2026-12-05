@@ -10,7 +10,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client, storage
 
-from .const import LOGGER, STORAGE_KEY, STORAGE_VERSION
+from .const import LOGGER, SENSI_DOMAIN, STORAGE_KEY, STORAGE_VERSION
 from .data import AuthenticationConfig
 from .utils import redact_token, to_int
 
@@ -186,7 +186,9 @@ async def validate_refresh_token(
 #
 # Releases before this one kept a single record at the top level of the same
 # file (the four KEY_* fields). get_stored_config moves that record under the
-# entry it belongs to the first time the entry loads.
+# entry it belongs to the first time the entry loads. One that is still there
+# once an entry has its own record, or when an entry is removed, is deleted
+# unless another entry could still take it over.
 #
 # None of this is in the config entry: entry.data holds no credentials (#411),
 # so the refresh token stays out of core.config_entries and its backups.
@@ -219,10 +221,7 @@ async def _async_load(store: storage.Store[dict[str, Any]]) -> dict[str, Any]:
 def _records(data: dict[str, Any], section: str) -> dict[str, Any]:
     """Return one section of the store, creating it if it is missing."""
     records = data.get(section)
-    if not isinstance(records, dict):
-        records = {}
-    else:
-        records = dict(records)
+    records = {} if not isinstance(records, dict) else dict(records)
     data[section] = records
     return records
 
@@ -262,6 +261,33 @@ def _legacy_record(data: dict[str, Any]) -> dict[str, Any] | None:
     return {key: data[key] for key in _RECORD_KEYS if key in data}
 
 
+def _drop_orphaned_legacy_record(
+    hass: HomeAssistant, data: dict[str, Any], entry_id: str
+) -> bool:
+    """Delete a single-account record that no other entry could take over.
+
+    `entry_id` is the entry that has just been given its own record, or has
+    been removed. A top-level record left after that (another account's, or
+    one an older release wrote after a downgrade) would keep a refresh token
+    on disk for good. It stays only while another entry without a record of
+    its own passes the account check for it. Returns whether `data` changed.
+    """
+    legacy = _legacy_record(data)
+    if legacy is None:
+        return False
+    entries = _records(data, STORE_ENTRIES)
+    if any(
+        other.entry_id != entry_id
+        and other.entry_id not in entries
+        and not _belongs_to_another_account(legacy, other.unique_id)
+        for other in hass.config_entries.async_entries(SENSI_DOMAIN)
+    ):
+        return False
+    for key in _RECORD_KEYS:
+        data.pop(key, None)
+    return True
+
+
 async def async_save_config(
     hass: HomeAssistant, entry_id: str, config: AuthenticationConfig
 ) -> None:
@@ -270,7 +296,8 @@ async def async_save_config(
     Sensi rotates the refresh token on every exchange, so what has to be saved
     is the token that came back from validation - the one the user pasted is
     already spent by the time this is called. Only this entry's record is
-    replaced; every other entry's is written back as it was.
+    replaced; every other entry's is written back as it was. A leftover
+    single-account record is deleted (see _drop_orphaned_legacy_record).
     """
 
     async with _store_lock(hass):
@@ -278,6 +305,7 @@ async def async_save_config(
         data = await _async_load(store)
         entries = _records(data, STORE_ENTRIES)
         entries[entry_id] = _record_from_config(config, entries.get(entry_id))
+        _drop_orphaned_legacy_record(hass, data, entry_id)
         # Only dict or simple values can be saved into store
         await store.async_save(data)
 
@@ -308,7 +336,8 @@ async def async_remove_config(hass: HomeAssistant, entry_id: str) -> None:
         store = _store(hass)
         data = await _async_load(store)
         entries = _records(data, STORE_ENTRIES)
-        if entries.pop(entry_id, None) is not None:
+        removed = entries.pop(entry_id, None) is not None
+        if _drop_orphaned_legacy_record(hass, data, entry_id) or removed:
             await store.async_save(data)
 
 
@@ -406,6 +435,7 @@ async def get_stored_config(
 
             if record is not None:
                 entries[entry_id] = record
+                _drop_orphaned_legacy_record(hass, data, entry_id)
                 await store.async_save(data)
             elif legacy is not None:
                 # Only a record for another account is on disk.

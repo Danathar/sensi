@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.sensi.auth import (
     CLIENT_SECRET2,
@@ -1043,6 +1044,28 @@ class TestPerEntryStore:
 
         assert "account_a" in _stored(hass_storage)[STORE_PENDING]
 
+    async def test_claiming_leaves_other_parked_tokens(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """An entry takes only its own account's parked record."""
+        await async_save_pending_config(hass, _config("account_a", "refresh_a"))
+        await async_save_pending_config(hass, _config("account_b", "refresh_b"))
+
+        await get_stored_config(hass, "entry_a", "account_a")
+
+        pending = _stored(hass_storage)[STORE_PENDING]
+        assert set(pending) == {"account_b"}
+        assert pending["account_b"][KEY_REFRESH_TOKEN] == "refresh_b"
+
+    async def test_loading_an_empty_store_saves_nothing(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """With nothing to move, no empty record is written."""
+        with pytest.raises(AuthenticationError, match="missing refresh_token"):
+            await get_stored_config(hass, "entry_a", "account_a")
+
+        assert SENSI_DOMAIN not in hass_storage
+
     async def test_the_old_single_record_moves_under_the_entry(
         self, hass: HomeAssistant, hass_storage, mock_auth_data
     ) -> None:
@@ -1077,6 +1100,60 @@ class TestPerEntryStore:
             await get_stored_config(hass, "entry_a", "account_b")
 
         assert _stored(hass_storage) == mock_auth_data
+
+    async def test_saving_deletes_another_accounts_old_record(
+        self, hass: HomeAssistant, hass_storage, mock_auth_data
+    ) -> None:
+        """After reauth the refused old record does not stay on disk."""
+        _put_store(hass_storage, {**mock_auth_data, "device_id": "keep-me"})
+
+        await async_save_config(hass, "entry_a", _config("account_b", "refresh_b"))
+
+        stored = _stored(hass_storage)
+        assert set(stored) == {"device_id", STORE_ENTRIES}
+        assert stored[STORE_ENTRIES]["entry_a"][KEY_REFRESH_TOKEN] == "refresh_b"
+
+    async def test_claiming_deletes_another_accounts_old_record(
+        self, hass: HomeAssistant, hass_storage, mock_auth_data
+    ) -> None:
+        """A new entry taking its parked tokens clears the old record too."""
+        _put_store(hass_storage, dict(mock_auth_data))
+        await async_save_pending_config(hass, _config("account_b", "refresh_b"))
+
+        await get_stored_config(hass, "entry_a", "account_b")
+
+        assert set(_stored(hass_storage)) == {STORE_ENTRIES}
+
+    @pytest.mark.parametrize("has_record", [True, False])
+    async def test_removing_an_entry_deletes_the_old_record(
+        self, hass: HomeAssistant, hass_storage, mock_auth_data, has_record: bool
+    ) -> None:
+        """Removal leaves no top-level token, with or without an own record."""
+        entries = {"entry_a": dict(mock_auth_data)} if has_record else {}
+        _put_store(hass_storage, {**mock_auth_data, STORE_ENTRIES: entries})
+
+        await async_remove_config(hass, "entry_a")
+
+        assert _stored(hass_storage) == {STORE_ENTRIES: {}}
+
+    @pytest.mark.parametrize("remove", [True, False], ids=["remove", "save"])
+    async def test_an_old_record_another_entry_can_take_over_is_kept(
+        self, hass: HomeAssistant, hass_storage, mock_auth_data, remove: bool
+    ) -> None:
+        """An entry that has not loaded yet does not lose its credentials."""
+        MockConfigEntry(
+            domain=SENSI_DOMAIN,
+            entry_id="entry_b",
+            unique_id=mock_auth_data[KEY_USER_ID],
+        ).add_to_hass(hass)
+        _put_store(hass_storage, dict(mock_auth_data))
+        await async_save_config(hass, "entry_a", _config("account_a", "refresh_a"))
+
+        if remove:
+            await async_remove_config(hass, "entry_a")
+
+        config = await get_stored_config(hass, "entry_b", mock_auth_data[KEY_USER_ID])
+        assert config.refresh_token == mock_auth_data[KEY_REFRESH_TOKEN]
 
     async def test_removing_an_entry_deletes_its_record(
         self, hass: HomeAssistant, hass_storage
