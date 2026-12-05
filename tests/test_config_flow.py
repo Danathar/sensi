@@ -1174,6 +1174,7 @@ class TestCredentialsReachDiskOnlyOnAcceptance:
         mock_save.assert_called_once_with(hass, self._VALIDATED_B)
 
 
+@pytest.mark.usefixtures("enable_custom_integrations")
 class TestAccountsWithoutAUserId:
     """An account the token endpoint does not name can only be added alone.
 

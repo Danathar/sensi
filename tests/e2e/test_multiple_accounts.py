@@ -198,10 +198,10 @@ async def test_removing_one_account_leaves_the_other_running(
     assert entry_b.state is ConfigEntryState.LOADED
     assert hass.states.get("climate.sensi_upstairs") is not None
     device_registry = dr.async_get(hass)
-    device_a = device_registry.async_get_device(identifiers={(SENSI_DOMAIN, ICD_A)})
-    device_b = device_registry.async_get_device(identifiers={(SENSI_DOMAIN, ICD_B)})
-    assert device_a is None
-    assert device_b is not None
+    devices_a = device_registry.async_get_devices(identifiers={(SENSI_DOMAIN, ICD_A)})
+    devices_b = device_registry.async_get_devices(identifiers={(SENSI_DOMAIN, ICD_B)})
+    assert devices_a == []
+    assert len(devices_b) == 1
     stored = hass_storage[SENSI_DOMAIN]["data"][STORE_ENTRIES]
     assert stored == {entry_b.entry_id: _record("b")}
 
