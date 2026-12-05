@@ -172,8 +172,8 @@ def test_each_job_runs_only_for_the_runs_it_reports() -> None:
     )
 
 
-def test_concurrency_is_per_job_so_a_passing_run_displaces_no_report() -> None:
-    """A skipped job joins no group; a workflow-level group would take every run."""
+def test_concurrency_is_per_job_and_queues_every_waiting_run() -> None:
+    """A skipped job joins no group; `queue: max` stops any run displacing a report."""
     document = _load(_WORKFLOW)
 
     assert "concurrency" not in document
@@ -181,6 +181,7 @@ def test_concurrency_is_per_job_so_a_passing_run_displaces_no_report() -> None:
         assert job["concurrency"] == {
             "group": "auto-issues-${{ github.event.workflow_run.name }}",
             "cancel-in-progress": False,
+            "queue": "max",
         }
 
 

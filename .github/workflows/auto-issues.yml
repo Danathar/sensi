@@ -58,9 +58,10 @@ on:
 permissions: {}
 
 # Each job has its own concurrency group, so two completions cannot both find no
-# issue open and file two. It is set on the job rather than the workflow because
-# a group keeps only one run waiting: every CI run completes here, and a passing
-# one must not displace a waiting report.
+# issue open and file two. It is set on the job rather than the workflow so a
+# passing CI run, which skips the job, joins no group. `queue: max` keeps every
+# waiting run: the default keeps one and cancels the rest, so a failed or
+# cancelled run on an open pull request could displace a merged one's report.
 jobs:
   track:
     name: Open or update the tracking issue
@@ -68,6 +69,7 @@ jobs:
     concurrency:
       group: auto-issues-${{ github.event.workflow_run.name }}
       cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     # A couple of gh calls.
     timeout-minutes: 5
@@ -158,6 +160,7 @@ jobs:
     concurrency:
       group: auto-issues-${{ github.event.workflow_run.name }}
       cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     # A few gh calls.
     timeout-minutes: 5
