@@ -1268,7 +1268,9 @@ class TestPerEntryStore:
         assert _drop_orphaned_legacy_record(hass, data, "entry_a") is deleted
         assert (KEY_REFRESH_TOKEN in data) is kept
 
-    async def test_no_legacy_record_reports_no_change(self, hass: HomeAssistant) -> None:
+    async def test_no_legacy_record_reports_no_change(
+        self, hass: HomeAssistant
+    ) -> None:
         """Callers can rely on the exact boolean when there is no old record."""
         assert _drop_orphaned_legacy_record(hass, {}, "entry_a") is False
 
