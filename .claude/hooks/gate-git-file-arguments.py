@@ -207,8 +207,6 @@ Each rests on a documented property of the permission matcher, not on a guess:
   command starts in the home folder unless told otherwise) are refused the
   same way (`_wrapper_moves_git`), and so is any git run when the payload's
   `cwd` is outside the checkout.
-* A word that is one backtick substitution, quoted or assigned
-  (`x="`git log --output=x -1`"`), has its body read as a command of its own.
 * git's own global options - `git -c diff.external=prog diff`,
   `--config-env`, `--exec-path` - which do reach git and do load a program.
   `Bash(git diff:*)` is `Bash(git diff *)`: the space is part of the rule, so
@@ -756,10 +754,6 @@ _COMMAND_STRING = re.compile(r"[\s;&|()<>`'\"]")
 # letters it can only end where the cluster does, and only a few cuts are read.
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+")
 _GUARDED_START = re.compile(r"(?:git|gh|python3|ruff)\b")
-
-# A word that is one backtick substitution, alone or as an assigned value:
-# `echo "`git log --output=x -1`"` runs the git inside the quotes.
-_BACKTICK_WORD = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*\+?=)?`(?P<body>[^`]*)`")
 
 # How deep a string may sit inside another (`bash -c "sh -c '...'"`), and how
 # many strings one call may hold, before the command is refused unread.
@@ -2101,7 +2095,8 @@ def _unshare_changes_directory(segment: list[str]) -> str | None:
 # `unshare` is, so an abbreviation is refused too.
 _WRAPPER_FOLDER_OPTIONS = {
     "bwrap": ("--chdir",),
-    "nsenter": ("--wd", "--wdns"),
+    # `--wd` is a prefix of `--wdns`, so that entry covers both.
+    "nsenter": ("--wdns",),
     # `--env` itself is a prefix of `--env-fd`, so that entry covers both.
     "flatpak-spawn": ("--directory", "--env-fd", "--clear-env"),
 }
@@ -2866,11 +2861,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # A quoted string handed to a shell (`bash -c '...'`, `script -qc '...'`)
     # is one word here, so it is read as a command of its own; see the header.
     for word in words:
-        strings = _command_strings(word)
-        backticked = _BACKTICK_WORD.fullmatch(word)
-        if backticked is not None:
-            strings += _command_strings(backticked["body"])
-        for text in strings:
+        for text in _command_strings(word):
             checks[0] += 1
             if depth >= _MAX_STRING_DEPTH or checks[0] > _MAX_STRING_CHECKS:
                 print(

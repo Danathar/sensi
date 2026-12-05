@@ -1709,7 +1709,10 @@ def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
         ),
         ("flatpak-spawn --host --env-fd=3 git diff", "flatpak-spawn"),
         ("nsenter --w=/tmp git diff -- x .env", "nsenter"),
-        ("flatpak-spawn --host --clear-env git log -p", "flatpak-spawn"),
+        # `--clear` is read as `--clear-env`; written out, the word ends in
+        # `env` and the check for a word ending in a wrapper's name refuses it
+        # first (`test_a_wrapper_option_written_out_is_still_refused`).
+        ("flatpak-spawn --host --clear git log -p", "flatpak-spawn"),
     ],
 )
 def test_a_wrapper_that_moves_git_or_changes_its_settings_is_refused(
@@ -1838,18 +1841,11 @@ def test_the_session_directory_check_reads_only_a_named_directory(
     assert gate._is_outside_checkout(None) is False
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        'echo "`git log -1`"',
-        'x="`git log -1`"',
-    ],
-)
-def test_a_quoted_backtick_git_log_is_allowed(command: str) -> None:
-    """Reading the body of the backticks refuses nothing in a plain `git log`."""
+def test_a_wrapper_option_written_out_is_still_refused() -> None:
+    """`flatpak-spawn --clear-env` runs git without its settings either way."""
 
-    completed = _run(_payload(command))
-    assert completed.returncode == 0, completed.stderr
+    completed = _run(_payload("flatpak-spawn --host --clear-env git log -p"))
+    assert completed.returncode == 2, completed.stderr
 
 
 @pytest.mark.parametrize(
@@ -1861,10 +1857,13 @@ def test_a_quoted_backtick_git_log_is_allowed(command: str) -> None:
         'echo "`git log --output=x -1`"',
         'x+="`git log --output=x -1`"',
         'ls; x=("`git log --output=x -1`")',
-        # A quoted `$(...)` around a gated git is refused whatever it runs.
+        # A quoted `$(...)` or backtick pair around a gated git is refused
+        # whatever it runs, as it is on master.
         'echo "$(git log -1)"',
         'x="$(git log -1)"',
         'x=("$(git log -1)")',
+        'echo "`git log -1`"',
+        'x="`git log -1`"',
     ],
 )
 def test_a_quoted_substitution_around_git_is_refused(command: str) -> None:
