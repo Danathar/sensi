@@ -203,10 +203,11 @@ Each rests on a documented property of the permission matcher, not on a guess:
   (`_env_changes_directory`), whatever the folder, and so is `unshare -w DIR`
   / `-R DIR` / `--wd=DIR` / `--root=DIR` and any unique prefix of those long
   options (`_unshare_changes_directory`). `bwrap --chdir`, `nsenter --wd` /
-  `-w`, `flatpak-spawn --directory` / `--env` and any `systemd-run` (whose
+  `-w` / `--wdns` / `-W`, `flatpak-spawn --directory` / `--env` and any `systemd-run` (whose
   command starts in the home folder unless told otherwise) are refused the
-  same way (`_wrapper_moves_git`), and so is any git run when the payload's
-  `cwd` is outside the checkout.
+  same way (`_wrapper_moves_git`). When the payload's `cwd` is outside the
+  checkout, git, gh, the test wrapper and ruff are refused, even after a
+  `cd` back in the same string.
 * git's own global options - `git -c diff.external=prog diff`,
   `--config-env`, `--exec-path` - which do reach git and do load a program.
   `Bash(git diff:*)` is `Bash(git diff *)`: the space is part of the rule, so
@@ -2100,15 +2101,16 @@ _WRAPPER_FOLDER_OPTIONS = {
     # `--env` itself is a prefix of `--env-fd`, so that entry covers both.
     "flatpak-spawn": ("--directory", "--env-fd", "--clear-env"),
 }
-# Short options that carry the folder: `nsenter -w/tmp`.
-_WRAPPER_FOLDER_LETTERS = {"nsenter": "w"}
+# Short options that carry the folder: `nsenter -w/tmp` (`--wd`) and
+# `nsenter -W/tmp` (`--wdns`). Each letter is looked for on its own.
+_WRAPPER_FOLDER_LETTERS = {"nsenter": ("w", "W")}
 
 
 def _wrapper_moves_git(segment: list[str]) -> tuple[str, str] | None:
     """Return the wrapper and option that start git somewhere this hook cannot see.
 
-    `bwrap --chdir DIR`, `nsenter --wd=DIR` (`-wDIR`) and `flatpak-spawn
-    --directory=DIR` start their command in DIR, outside any repository, so
+    `bwrap --chdir DIR`, `nsenter --wd=DIR` (`-wDIR`) or `--wdns=DIR` (`-WDIR`)
+    and `flatpak-spawn --directory=DIR` start their command in DIR, outside any repository, so
     `git diff -- x .env` falls back to --no-index and prints /tmp/.env, as
     after `cd /tmp` or `unshare -w`. `flatpak-spawn --env=NAME=VALUE` hands git
     a setting such as GIT_EXTERNAL_DIFF that no assignment check reads.
@@ -2138,8 +2140,8 @@ def _wrapper_moves_git(segment: list[str]) -> tuple[str, str] | None:
                     long.startswith(name) for long in _WRAPPER_FOLDER_OPTIONS[program]
                 ):
                     return program, option
-            elif name.startswith("-") and (
-                _WRAPPER_FOLDER_LETTERS.get(program, "\0") in name
+            elif name.startswith("-") and any(
+                letter in name for letter in _WRAPPER_FOLDER_LETTERS.get(program, ())
             ):
                 return program, option
             if _is_named(option, "git") or _command_strings(option):
@@ -2160,6 +2162,20 @@ def _wrapper_refusal(program: str, option: str) -> str:
         "runs prog; `systemd-run` starts its command in the home folder. It "
         "is the `cd` refused here, spelled as an option of the wrapper. Run "
         "git from the checkout without it."
+    )
+
+
+def _session_outside_refusal() -> str:
+    """Return the reason a gated command is refused from outside the checkout."""
+
+    return (
+        "Blocked: the session's working directory is outside the checkout "
+        "(the Bash tool keeps a `cd` from an earlier call), and every path "
+        "this hook checks is resolved inside it. git, gh, the test wrapper, "
+        "ruff and a command line handed to another program are refused there. "
+        "A `cd` back in the same string does not lift this. Run `cd "
+        f"{shlex.quote(str(_REPO))}` in a call of its own, then run the "
+        "command in the next call."
     )
 
 
@@ -3049,16 +3065,11 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             or _gated_prefix(segment)
             or any(_command_strings(word) for word in segment)
         ):
+            if _SESSION_OUTSIDE:
+                print(_session_outside_refusal(), file=sys.stderr)
+                return 2
             print(
-                "Blocked: "
-                + (
-                    "the session's working directory is outside the checkout "
-                    "(the Bash tool keeps a `cd` from an earlier call), and "
-                    "git run there falls back to --no-index. "
-                    if _SESSION_OUTSIDE
-                    else ""
-                )
-                + "a `cd`, `pushd` or `popd` earlier in this string may "
+                "Blocked: a `cd`, `pushd` or `popd` earlier in this string may "
                 "leave the checkout, and every path this hook checks is "
                 "resolved inside it. `cd /tmp && git diff -- x .env` names two "
                 "files that look like the repository's, while git, run outside "

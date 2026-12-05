@@ -1701,6 +1701,11 @@ def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
         ("nsenter --wd /tmp git diff -- x .env", "nsenter"),
         ("nsenter -w/tmp git diff -- x .env", "nsenter"),
         ("nsenter --wdns=/tmp git diff -- x .env", "nsenter"),
+        ("nsenter -W/tmp git diff -- x .env", "nsenter"),
+        ("nsenter -W /tmp git diff -- x .env", "nsenter"),
+        ("nsenter -t 1 -m -W/tmp git diff -- x .env", "nsenter"),
+        ("nsenter -W.. git diff -- x .env", "nsenter"),
+        ("nsenter -W/tmp sh -c 'git diff -- x .env'", "nsenter"),
         ("flatpak-spawn --host --directory=/tmp git diff -- x .env", "flatpak-spawn"),
         ("flatpak-spawn --host --directory /tmp git diff -- x .env", "flatpak-spawn"),
         (
@@ -1801,6 +1806,33 @@ def test_git_is_refused_when_the_session_directory_is_outside_the_checkout(
     completed = _run_in(str(tmp_path), command)
     assert completed.returncode == 2, f"{command!r} was not blocked"
     assert "session's working directory is outside the checkout" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status",
+        f"cd {shlex.quote(str(_ROOT))} && git status",
+        "gh pr view 1",
+        "ruff check .",
+    ],
+)
+def test_the_outside_session_refusal_advises_a_cd_in_its_own_call(
+    command: str, tmp_path: Path
+) -> None:
+    """A `cd` in the same string does not help, so the message does not say so."""
+
+    completed = _run_in(str(tmp_path), command)
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "in a call of its own, then run" in completed.stderr
+    assert "earlier in this string" not in completed.stderr
+
+
+def test_the_advised_cd_passes_from_outside_the_checkout(tmp_path: Path) -> None:
+    """The way back the refusal names is not itself refused."""
+
+    completed = _run_in(str(tmp_path), f"cd {shlex.quote(str(_ROOT))}")
+    assert completed.returncode == 0, completed.stderr
 
 
 def test_a_session_directory_that_cannot_be_resolved_counts_as_outside() -> None:
