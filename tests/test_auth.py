@@ -31,6 +31,7 @@ from custom_components.sensi.auth import (
 )
 from custom_components.sensi.const import SENSI_DOMAIN, STORAGE_VERSION
 from custom_components.sensi.data import AuthenticationConfig
+from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import storage
 
@@ -1049,8 +1050,18 @@ class TestPerEntryStore:
         self, hass: HomeAssistant, hass_storage
     ) -> None:
         """An entry takes only its own account's parked record."""
-        await async_save_pending_config(hass, _config("account_a", "refresh_a"))
-        await async_save_pending_config(hass, _config("account_b", "refresh_b"))
+        _put_store(
+            hass_storage,
+            {
+                STORE_PENDING: {
+                    account: {KEY_REFRESH_TOKEN: token, KEY_USER_ID: account}
+                    for account, token in (
+                        ("account_a", "refresh_a"),
+                        ("account_b", "refresh_b"),
+                    )
+                }
+            },
+        )
 
         await get_stored_config(hass, "entry_a", "account_a")
 
@@ -1226,6 +1237,91 @@ class TestPerEntryStore:
 
         assert _drop_orphaned_legacy_record(hass, data, "entry_a") is deleted
         assert (KEY_REFRESH_TOKEN in data) is kept
+
+    async def test_removing_an_unloaded_entry_deletes_its_parked_tokens(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """Tokens the removed entry never claimed do not stay on disk."""
+        # Home Assistant still lists the entry while it is being removed.
+        MockConfigEntry(
+            domain=SENSI_DOMAIN, entry_id="entry_a", unique_id="account_a"
+        ).add_to_hass(hass)
+        await async_save_pending_config(hass, _config("account_a", "refresh_a"))
+
+        await async_remove_config(hass, "entry_a")
+
+        assert _stored(hass_storage) == {STORE_ENTRIES: {}}
+
+    @pytest.mark.parametrize("pending_save", [True, False], ids=["pending", "entry"])
+    async def test_saving_deletes_parked_tokens_nothing_can_claim(
+        self, hass: HomeAssistant, hass_storage, pending_save: bool
+    ) -> None:
+        """A creation aborted after its save is cleaned up by the next one."""
+        await async_save_pending_config(hass, _config("account_a", "refresh_a"))
+
+        if pending_save:
+            await async_save_pending_config(hass, _config("account_b", "refresh_b"))
+            assert set(_stored(hass_storage)[STORE_PENDING]) == {"account_b"}
+        else:
+            await async_save_config(hass, "entry_b", _config("account_b", "refresh_b"))
+            assert STORE_PENDING not in _stored(hass_storage)
+
+    @pytest.mark.parametrize("user_id", ["account_a", None], ids=["user-id", "none"])
+    async def test_parked_tokens_an_entry_can_claim_are_kept(
+        self, hass: HomeAssistant, user_id: str | None
+    ) -> None:
+        """Another entry saving leaves an unloaded entry's tokens alone."""
+        MockConfigEntry(
+            domain=SENSI_DOMAIN, entry_id="entry_a", unique_id=user_id
+        ).add_to_hass(hass)
+        await async_save_pending_config(hass, _config(user_id, "refresh_a"))
+
+        await async_save_config(hass, "entry_b", _config("account_b", "refresh_b"))
+        await async_remove_config(hass, "entry_b")
+
+        config = await get_stored_config(hass, "entry_a", user_id)
+        assert config.refresh_token == "refresh_a"
+
+    @pytest.mark.parametrize(
+        ("source", "context", "kept"),
+        [
+            (SOURCE_USER, {"unique_id": "account_a"}, True),
+            (SOURCE_USER, {}, False),
+            (SOURCE_REAUTH, {"unique_id": "account_a"}, False),
+        ],
+        ids=["user-flow", "no-account-yet", "reauth-flow"],
+    )
+    async def test_only_an_open_user_flow_keeps_parked_tokens(
+        self,
+        hass: HomeAssistant,
+        hass_storage,
+        source: str,
+        context: dict,
+        kept: bool,
+    ) -> None:
+        """A flow that parked tokens has no entry yet, and must not lose them."""
+        await async_save_pending_config(hass, _config("account_a", "refresh_a"))
+        flow = {"context": {"source": source, **context}}
+
+        def progress(handler, include_uninitialized=False, match_context=None):
+            """Return the one open flow, if it matches."""
+            matches = match_context.items() <= flow["context"].items()
+            return [flow] if matches else []
+
+        with patch.object(
+            hass.config_entries.flow, "async_progress_by_handler", progress
+        ):
+            await async_save_config(hass, "entry_b", _config("account_b", "refresh_b"))
+
+        assert (STORE_PENDING in _stored(hass_storage)) is kept
+
+    async def test_removing_an_entry_with_nothing_stored_saves_nothing(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """With nothing to delete, the store is not written."""
+        await async_remove_config(hass, "entry_a")
+
+        assert SENSI_DOMAIN not in hass_storage
 
     async def test_removing_an_entry_deletes_its_record(
         self, hass: HomeAssistant, hass_storage

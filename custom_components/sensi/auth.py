@@ -7,6 +7,7 @@ from typing import Any, Final
 
 import aiohttp
 
+from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client, storage
 
@@ -182,7 +183,9 @@ async def validate_refresh_token(
 # entry it creates: Home Assistant assigns it, and sets the entry up, after
 # the flow's step has returned. The user step therefore parks the validated
 # tokens under the account's user_id - which becomes the entry's unique_id -
-# and the entry claims them the first time it loads.
+# and the entry claims them the first time it loads. Parked tokens that no
+# entry or open flow can claim any more are deleted (see
+# _drop_unclaimable_pending).
 #
 # Releases before this one kept a single record at the top level of the same
 # file (the four KEY_* fields). get_stored_config moves that record under the
@@ -288,6 +291,43 @@ def _drop_orphaned_legacy_record(
     return True
 
 
+def _drop_unclaimable_pending(
+    hass: HomeAssistant, data: dict[str, Any], removed_entry_id: str | None = None
+) -> bool:
+    """Delete parked tokens that nothing is left to claim.
+
+    An entry removed before its first load, or a creation Home Assistant
+    aborted after the flow had saved, would otherwise keep a refresh token on
+    disk for good. A parked record stays while a config entry is keyed by its
+    user_id, or while a user flow for that account is still open: another
+    entry can save between that flow parking its tokens and Home Assistant
+    adding its entry. `removed_entry_id` is an entry being removed, which
+    Home Assistant still lists at that point. Returns whether `data` changed.
+    """
+    pending = _records(data, STORE_PENDING)
+    claimants = {
+        _pending_key(entry.unique_id)
+        for entry in hass.config_entries.async_entries(SENSI_DOMAIN)
+        if entry.entry_id != removed_entry_id
+    }
+    claimants.update(
+        _pending_key(flow["context"]["unique_id"])
+        for flow in hass.config_entries.flow.async_progress_by_handler(
+            SENSI_DOMAIN,
+            include_uninitialized=True,
+            match_context={"source": SOURCE_USER},
+        )
+        # Absent until the flow has learnt which account it is for.
+        if "unique_id" in flow["context"]
+    )
+    unclaimable = set(pending) - claimants
+    for key in unclaimable:
+        del pending[key]
+    if not pending:
+        data.pop(STORE_PENDING)
+    return bool(unclaimable)
+
+
 async def async_save_config(
     hass: HomeAssistant, entry_id: str, config: AuthenticationConfig
 ) -> None:
@@ -297,7 +337,8 @@ async def async_save_config(
     is the token that came back from validation - the one the user pasted is
     already spent by the time this is called. Only this entry's record is
     replaced; every other entry's is written back as it was. A leftover
-    single-account record is deleted (see _drop_orphaned_legacy_record).
+    single-account record is deleted (see _drop_orphaned_legacy_record), as
+    are parked tokens nothing can claim (see _drop_unclaimable_pending).
     """
 
     async with _store_lock(hass):
@@ -306,6 +347,7 @@ async def async_save_config(
         entries = _records(data, STORE_ENTRIES)
         entries[entry_id] = _record_from_config(config, entries.get(entry_id))
         _drop_orphaned_legacy_record(hass, data, entry_id)
+        _drop_unclaimable_pending(hass, data)
         # Only dict or simple values can be saved into store
         await store.async_save(data)
 
@@ -323,6 +365,7 @@ async def async_save_pending_config(
     async with _store_lock(hass):
         store = _store(hass)
         data = await _async_load(store)
+        _drop_unclaimable_pending(hass, data)
         pending = _records(data, STORE_PENDING)
         key = _pending_key(config.user_id)
         pending[key] = _record_from_config(config, pending.get(key))
@@ -330,14 +373,19 @@ async def async_save_pending_config(
 
 
 async def async_remove_config(hass: HomeAssistant, entry_id: str) -> None:
-    """Delete a config entry's record, so a removed account leaves no token."""
+    """Delete a config entry's records, so a removed account leaves no token.
+
+    That includes tokens parked for it that it never loaded to claim.
+    """
 
     async with _store_lock(hass):
         store = _store(hass)
         data = await _async_load(store)
         entries = _records(data, STORE_ENTRIES)
         removed = entries.pop(entry_id, None) is not None
-        if _drop_orphaned_legacy_record(hass, data, entry_id) or removed:
+        dropped_legacy = _drop_orphaned_legacy_record(hass, data, entry_id)
+        dropped_pending = _drop_unclaimable_pending(hass, data, entry_id)
+        if removed or dropped_legacy or dropped_pending:
             await store.async_save(data)
 
 

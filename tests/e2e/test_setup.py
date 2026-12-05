@@ -20,6 +20,8 @@ from custom_components.sensi.auth import (
     STORE_ENTRIES,
     STORE_PENDING,
     AuthenticationConfig,
+    async_save_config,
+    async_save_pending_config,
 )
 from custom_components.sensi.const import (
     CONFIG_REFRESH_TOKEN,
@@ -89,6 +91,86 @@ async def test_config_flow_creates_a_loadable_entry(
     assert stored[STORE_ENTRIES][entry.entry_id][KEY_REFRESH_TOKEN] == "from_the_form"
 
     await sensi_backend.shutdown()
+
+
+async def test_another_save_during_the_flow_keeps_its_parked_tokens(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    sensi_backend: FakeSensiBackend,
+    enable_custom_integrations: None,
+) -> None:
+    """The new entry is not listed yet, but its open flow still claims them."""
+    result = await hass.config_entries.flow.async_init(
+        SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    logged_in = AuthenticationConfig(
+        refresh_token="from_the_form",
+        access_token="access",
+        expires_at=NOT_EXPIRED,
+        user_id="e2e_user",
+    )
+    other = AuthenticationConfig(
+        refresh_token="other_refresh",
+        access_token="other_access",
+        expires_at=NOT_EXPIRED,
+        user_id="other_user",
+    )
+
+    async def park_then_another_save(
+        hass: HomeAssistant, config: AuthenticationConfig
+    ) -> None:
+        """Park the tokens, then save for another entry before this one exists."""
+        await async_save_pending_config(hass, config)
+        await async_save_config(hass, "other_entry", other)
+
+    with (
+        patch(
+            "custom_components.sensi.config_flow.validate_refresh_token",
+            return_value=logged_in,
+        ),
+        patch(
+            "custom_components.sensi.config_flow.async_save_pending_config",
+            park_then_another_save,
+        ),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONFIG_REFRESH_TOKEN: "from_the_form"}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    assert entry.state is ConfigEntryState.LOADED
+    stored = hass_storage[SENSI_DOMAIN]["data"]
+    assert stored[STORE_ENTRIES][entry.entry_id][KEY_REFRESH_TOKEN] == "from_the_form"
+
+    await sensi_backend.shutdown()
+
+
+async def test_removing_an_entry_that_never_loaded_removes_its_tokens(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    enable_custom_integrations: None,
+) -> None:
+    """Tokens still parked when the entry is removed do not stay in the store."""
+    entry = MockConfigEntry(
+        domain=SENSI_DOMAIN, data={}, unique_id="e2e_user", minor_version=2
+    )
+    entry.add_to_hass(hass)
+    await async_save_pending_config(
+        hass,
+        AuthenticationConfig(
+            refresh_token="never_claimed",
+            access_token="access",
+            expires_at=NOT_EXPIRED,
+            user_id="e2e_user",
+        ),
+    )
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass_storage[SENSI_DOMAIN]["data"] == {STORE_ENTRIES: {}}
 
 
 async def test_an_install_from_the_previous_release_keeps_working(
