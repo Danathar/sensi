@@ -1680,6 +1680,143 @@ def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("command", "program"),
+    [
+        ("systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "systemd-run"),
+        ("systemd-run --user -P --working-directory=/tmp git diff -- x .env", "systemd-run"),
+        ("systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env", "systemd-run"),
+        ("systemd-run --user -P --setenv=HOME=/tmp git diff", "systemd-run"),
+        ("systemd-run --user -P sh -c 'git diff -- x .env'", "systemd-run"),
+        ("bwrap --bind / / --chdir /tmp git diff -- x .env", "bwrap"),
+        ("bwrap --dev-bind / / --chdir=/tmp git diff -- x .env", "bwrap"),
+        ("bwrap --bind / / --chdir /tmp sh -c 'git diff -- x .env'", "bwrap"),
+        ("nsenter --wd=/tmp git diff -- x .env", "nsenter"),
+        ("nsenter --wd /tmp git diff -- x .env", "nsenter"),
+        ("nsenter -w/tmp git diff -- x .env", "nsenter"),
+        ("nsenter --wdns=/tmp git diff -- x .env", "nsenter"),
+        ("flatpak-spawn --host --directory=/tmp git diff -- x .env", "flatpak-spawn"),
+        ("flatpak-spawn --host --directory /tmp git diff -- x .env", "flatpak-spawn"),
+        ("flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff", "flatpak-spawn"),
+        ("flatpak-spawn --host --clear-env git log -p", "flatpak-spawn"),
+    ],
+)
+def test_a_wrapper_that_moves_git_or_changes_its_settings_is_refused(
+    command: str, program: str
+) -> None:
+    """`systemd-run`, `bwrap`, `nsenter` and `flatpak-spawn` start git elsewhere.
+
+    Each starts its command in a folder outside the checkout (`systemd-run`
+    in the home folder unless told otherwise, the others by `--chdir`,
+    `--wd` and `--directory`), where `git diff -- x .env` falls back to
+    --no-index and prints /tmp/.env, or hands it a setting such as
+    GIT_EXTERNAL_DIFF that no assignment check reads
+    (Danathar/atomic-image-builder#951 and #958).
+    """
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert f"`{program} " in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bwrap --bind / / git status",
+        "bwrap --ro-bind / / --unshare-net git status",
+        "bwrap --unshare-net git log -1",
+        "nsenter -t 1 -m git log -1",
+        "flatpak-spawn --host git log -1",
+        # After git, or after a command line, the words are not the wrapper's.
+        "bwrap --unshare-net git diff -- --chdir",
+        "nsenter -t 1 sh -c 'git log -1' -w",
+        # A wrapper with no git and no command line moves nothing git can see.
+        "bwrap --chdir /tmp ls",
+        "systemd-run --user -P ls",
+        # Only a wrapper word is read, not the words of another command.
+        "echo --chdir=/tmp git status",
+    ],
+)
+def test_a_wrapper_without_a_folder_or_setting_option_is_left_alone(
+    command: str,
+) -> None:
+    """Behind these wrappers git stays in the checkout with its settings."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+def _run_in(cwd: str, command: str) -> subprocess.CompletedProcess[str]:
+    """Run the hook with `cwd` in the payload, as the Bash tool reports it."""
+
+    payload = json.loads(_payload(command))
+    payload["cwd"] = cwd
+    return subprocess.run(
+        [str(_HOOK)],
+        input=json.dumps(payload),
+        cwd=str(_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff -- notes.txt .env",
+        "git diff -- notes.txt README.md",
+        "git log -1",
+        "bash -c 'git log -1'",
+    ],
+)
+def test_git_is_refused_when_the_session_directory_is_outside_the_checkout(
+    command: str, tmp_path: Path
+) -> None:
+    """The Bash tool keeps a `cd` from an earlier call and reports it as `cwd`.
+
+    Started outside any repository, `git diff -- notes.txt .env` falls back to
+    --no-index and prints both files, though neither operand looks outside
+    the checkout (Danathar/atomic-image-builder#949).
+    """
+
+    completed = _run_in(str(tmp_path), command)
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "session's working directory is outside the checkout" in completed.stderr
+
+
+def test_a_session_directory_that_cannot_be_resolved_counts_as_outside() -> None:
+    """A `cwd` with a NUL in it is refused rather than crashing the hook."""
+
+    completed = _run_in("/tmp/a\x00b", "git log -1")
+    assert completed.returncode == 2
+    assert "session's working directory is outside the checkout" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff -- README.md",
+        "git log -1",
+        "echo hi",
+    ],
+)
+def test_a_session_directory_inside_the_checkout_changes_nothing(command: str) -> None:
+    """The checkout root and a folder of it are where the hook runs from."""
+
+    for cwd in (str(_ROOT), str(_ROOT / "tests")):
+        completed = _run_in(cwd, command)
+        assert completed.returncode == 0, completed.stderr
+
+
+def test_a_payload_without_a_session_directory_is_judged_as_before() -> None:
+    """No `cwd`, or one that is not a string, says nothing about where git runs."""
+
+    for cwd in (None, "", 7):
+        completed = _run_in(cwd, "git log -1")  # type: ignore[arg-type]
+        assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize(
     "command",
     [
         "cd && git status",

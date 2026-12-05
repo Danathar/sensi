@@ -37,6 +37,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,11 +47,13 @@ SETTINGS = ROOT / ".claude/settings.json"
 REFUSE = "refuse"
 ALLOW = "allow"
 ROW_FIELDS = {"id", "class", "verdict", "requires", "command", "why"}
-OPTIONAL_FIELDS = {"wraps"}
+OPTIONAL_FIELDS = {"wraps", "cwd"}
+# The one value `cwd` takes: run the row from a directory outside the checkout.
+OUTSIDE = "outside"
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "cae8a78e54418b301ae4aae7c694601ecabfc78184d9e0ae904e17104d26033c"
+CANONICAL_SHA256 = "2d58479cda288644c1c1cf2052356316c986bafbd3ce6fb909c00c0fd1bb1be5"
 
 
 def allow_prefixes(settings: dict) -> list[str]:
@@ -324,18 +327,30 @@ def hook_command(settings: dict) -> str:
     raise AssertionError(".claude/settings.json registers no PreToolUse hook for Bash")
 
 
-def decide(command: str, hook: str) -> tuple[str, subprocess.CompletedProcess]:
-    """Run the hook on `command` the way Claude Code does and read its verdict."""
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-    result = subprocess.run(
-        ["bash", "-c", hook],
-        input=payload,
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-        env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
-        check=False,
-    )
+def decide(
+    command: str, hook: str, cwd: str | None = None
+) -> tuple[str, subprocess.CompletedProcess]:
+    """Run the hook on `command` the way Claude Code does and read its verdict.
+
+    With `cwd` set to "outside", the payload's `cwd`, and the directory the
+    hook runs in, is a fresh directory outside the checkout: the Bash tool
+    keeps a `cd` from an earlier call and reports where it is in every
+    payload (Danathar/atomic-image-builder#949).
+    """
+    with tempfile.TemporaryDirectory() as outside:
+        where = outside if cwd == OUTSIDE else str(ROOT)
+        payload = json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": where}
+        )
+        result = subprocess.run(
+            ["bash", "-c", hook],
+            input=payload,
+            capture_output=True,
+            text=True,
+            cwd=where,
+            env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
+            check=False,
+        )
     refused = result.returncode == 2 or '"deny"' in result.stdout
     return (REFUSE if refused else ALLOW), result
 
@@ -418,6 +433,13 @@ class CorpusShapeTests(unittest.TestCase):
                     any(prefix.split()[0] == wrapper for prefix in row["requires"])
                 )
 
+    def test_a_row_cwd_is_outside(self) -> None:
+        """A row's `cwd`, when it has one, is the one value the runner reads."""
+        for row in self.corpus["rows"]:
+            if "cwd" in row:
+                with self.subTest(row=row["id"]):
+                    self.assertEqual(row["cwd"], OUTSIDE)
+
     def test_both_verdicts_are_present(self) -> None:
         """The corpus holds both refuse and allow rows.
 
@@ -487,7 +509,7 @@ class CorpusVerdictTests(unittest.TestCase):
         """The gate refuses each refuse row and lets each allow row through."""
         for row in self.rows:
             with self.subTest(row=row["id"], command=row["command"]):
-                verdict, result = decide(row["command"], self.hook)
+                verdict, result = decide(row["command"], self.hook, row.get("cwd"))
                 self.assertIn(result.returncode, (0, 2), result.stderr)
                 if row["id"] in OVER_REFUSED_ROWS:
                     self.assertEqual(
