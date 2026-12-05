@@ -21,11 +21,13 @@ from custom_components.sensi.auth import (
     AuthenticationError,
     SensiConnectionError,
     _drop_orphaned_legacy_record,
+    _record_from_config,
     async_remove_config,
     async_save_config,
     async_save_pending_config,
     get_stored_config,
     is_user_id,
+    pending_claimants,
     refresh_access_token,
     validate_refresh_token,
 )
@@ -909,6 +911,23 @@ def _config(user_id: str | None, refresh_token: str) -> AuthenticationConfig:
     )
 
 
+def test_record_without_user_id_omits_the_field() -> None:
+    """A missing account identifier is not written as a stored value."""
+    record = _record_from_config(_config(None, "refresh"), None)
+    assert KEY_USER_ID not in record
+
+
+def test_pending_claimants_includes_uninitialized_flows(hass: HomeAssistant) -> None:
+    """A flow still setting up can already own a parked account record."""
+    flow = {"flow_id": "flow_a", "context": {"unique_id": "account_a"}}
+
+    def progress(handler, include_uninitialized=False, match_context=None):
+        return [flow] if include_uninitialized else []
+
+    with patch.object(hass.config_entries.flow, "async_progress_by_handler", progress):
+        assert pending_claimants(hass) == {"account_a"}
+
+
 class TestPerEntryStore:
     """Each config entry has its own record in the store.
 
@@ -1078,6 +1097,17 @@ class TestPerEntryStore:
 
         assert SENSI_DOMAIN not in hass_storage
 
+    async def test_existing_record_without_refresh_token_is_rejected(
+        self, hass: HomeAssistant, hass_storage
+    ) -> None:
+        """A partial per-entry record raises the intended authentication error."""
+        _put_store(
+            hass_storage, {STORE_ENTRIES: {"entry_a": {KEY_USER_ID: "account_a"}}}
+        )
+
+        with pytest.raises(AuthenticationError, match="missing refresh_token"):
+            await get_stored_config(hass, "entry_a", "account_a")
+
     async def test_the_old_single_record_moves_under_the_entry(
         self, hass: HomeAssistant, hass_storage, mock_auth_data
     ) -> None:
@@ -1237,6 +1267,10 @@ class TestPerEntryStore:
 
         assert _drop_orphaned_legacy_record(hass, data, "entry_a") is deleted
         assert (KEY_REFRESH_TOKEN in data) is kept
+
+    async def test_no_legacy_record_reports_no_change(self, hass: HomeAssistant) -> None:
+        """Callers can rely on the exact boolean when there is no old record."""
+        assert _drop_orphaned_legacy_record(hass, {}, "entry_a") is False
 
     async def test_removing_an_unloaded_entry_deletes_its_parked_tokens(
         self, hass: HomeAssistant, hass_storage
