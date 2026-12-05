@@ -1,6 +1,8 @@
 name: Auto issues
 
-# Opens an issue when the scheduled monthly Release fails.
+# Opens an issue for a failure nobody would otherwise see: the scheduled monthly
+# Release, and the `mutation (changed lines)` job of CI on a pull request that
+# has already merged.
 #
 # The Release workflow refuses to tag a commit whose manifest version is
 # already released, and it keeps refusing every month until someone bumps the
@@ -11,13 +13,24 @@ name: Auto issues
 # A scheduled run that ends `cancelled` counts as failed: a job stopped at its
 # time limit ends that way, the same as one stopped by hand.
 #
-# Only the scheduled run of `Release` is watched. A dispatched run is a person
+# Of `Release`, only the scheduled run is reported. A dispatched run is a person
 # watching it, and a run on another branch says nothing about `master`.
-# `Nightly compliance` is deliberately not watched: its own `report` job already
-# keeps an issue for it. Every other workflow runs on a pull request, a push or
-# a person's label, and someone is already looking at it.
 #
-# One open issue for the workflow, matched by exact title and by author. The
+# Of `CI`, only the `mutation (changed lines)` job is reported, and only for a
+# pull request already merged into the default branch when the run completes.
+# That job is advisory, so a pull request can merge before it has a result
+# (#739), and nobody reads a red check on a merged pull request. A result that
+# arrives before the merge is on the open pull request, so nothing is filed.
+# The run's `pull_requests` list is empty once the pull request has closed, so
+# the pull request is looked up from the head commit, and it must be the commit
+# that merged: a run for an older head was superseded. Both lookups read public
+# data, so the token needs no scope beyond `issues: write`.
+#
+# `Nightly compliance` is deliberately not watched: its own `report` job already
+# keeps an issue for it. Every other failure is on a pull request, a push or a
+# person's label, and someone is already looking at it.
+#
+# One open issue for each of the two, matched by exact title and by author. The
 # author check matters: the repository is public, anyone can open an issue with
 # the same title, and a failure must never be reported into an issue someone
 # else controls. Issues are listed rather than searched because the search
@@ -37,21 +50,24 @@ on:
   workflow_run:
     # Matched by the workflow's `name:`, not its file name, so renaming it
     # silently stops tracking it. tests/test_auto_issues_workflow.py fails when
-    # this list and the name in release.yml disagree.
-    workflows: [Release]
+    # this list and the names in release.yml and ci.yml disagree.
+    workflows: [Release, CI]
     types: [completed]
 
 # Opens issues and comments on them. It checks nothing out.
 permissions: {}
 
-# Two completions must not both find no issue open and file two.
-concurrency:
-  group: auto-issues-${{ github.event.workflow_run.name }}
-  cancel-in-progress: false
-
+# Each job has its own concurrency group, so two completions cannot both find no
+# issue open and file two. It is set on the job rather than the workflow because
+# a group keeps only one run waiting: every CI run completes here, and a passing
+# one must not displace a waiting report.
 jobs:
   track:
     name: Open or update the tracking issue
+    if: github.event.workflow_run.name == 'Release'
+    concurrency:
+      group: auto-issues-${{ github.event.workflow_run.name }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     # A couple of gh calls.
     timeout-minutes: 5
@@ -129,4 +145,93 @@ jobs:
               "\`.github/workflows/auto-issues.yml\` opened this issue. It comments here on each further scheduled failure and never closes it, so close it once the cause is fixed. A run you dispatch by hand neither opens nor updates it." \
               | gh issue create --repo "$REPO" --title "$title" --body-file -
             echo "$WORKFLOW failed; opened a tracking issue."
+          fi
+
+  mutation:
+    name: Track a mutation failure on a merged pull request
+    # A passing run has nothing to report, and CI on a push does not run the
+    # mutation job.
+    if: >-
+      github.event.workflow_run.name == 'CI' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'success'
+    concurrency:
+      group: auto-issues-${{ github.event.workflow_run.name }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    # A few gh calls.
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Report a mutation failure on a merged pull request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          # The job's `name:` in ci.yml.
+          JOB_NAME: mutation (changed lines)
+        run: |
+          set -euo pipefail
+
+          # Every response is assigned before it is read, so a failed call
+          # fails the step instead of looking like "nothing to report".
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100")"
+          job="$(jq -c --arg name "$JOB_NAME" \
+            '[.jobs[] | select(.name == $name)] | first // empty' <<<"$jobs")"
+          conclusion="$(jq -r '.conclusion' <<<"$job")"
+          # The run can be red because of another job. A job stopped at its time
+          # limit ends `cancelled`, and its changed lines went unchecked.
+          case "$conclusion" in
+            failure|timed_out|cancelled) ;;
+            *)
+              echo "$JOB_NAME concluded ${conclusion:-nothing}; nothing to report."
+              exit 0
+              ;;
+          esac
+          job_url="$(jq -r '.html_url' <<<"$job")"
+
+          pulls="$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls?per_page=100")"
+          pull="$(jq -r --arg sha "$HEAD_SHA" --arg repo "$REPO" --arg base "$DEFAULT_BRANCH" \
+            '[.[] | select(.merged_at != null and .head.sha == $sha
+                           and .base.repo.full_name == $repo and .base.ref == $base)]
+             | sort_by(.number) | first | .number // empty' <<<"$pulls")"
+          if [ -z "$pull" ]; then
+            echo "No pull request has merged $HEAD_SHA into $DEFAULT_BRANCH; nothing to report."
+            exit 0
+          fi
+
+          title="Mutation check failed on a merged pull request"
+
+          number="$(gh issue list --repo "$REPO" --state open --limit 1000 \
+            --json number,title,author \
+            | jq -r --arg title "$title" \
+              '[.[] | select(.title == $title and .author.login == "app/github-actions")]
+               | sort_by(.number) | first | .number // empty')"
+
+          if [ -n "$number" ]; then
+            printf '%s\n' \
+              "Reported for #$pull (\`$conclusion\`): $job_url" \
+              "" \
+              "Commit: $HEAD_SHA" \
+              | gh issue comment "$number" --repo "$REPO" --body-file -
+            echo "$JOB_NAME $conclusion on merged #$pull; commented on #$number."
+          else
+            printf '%s\n' \
+              "The **$JOB_NAME** check did not pass on a pull request that has already merged into \`$DEFAULT_BRANCH\`. The check does not block merging, so this issue is how the result gets seen." \
+              "" \
+              "- Pull request: #$pull" \
+              "- Job: $job_url" \
+              "- Conclusion: \`$conclusion\`" \
+              "- Commit: $HEAD_SHA" \
+              "" \
+              "Open the job and read its log. For a \`failure\`, the usual cause is a small edit to a changed line that no test noticed: add a test that fails on it, or list it in \`tests/mutation-equivalents.txt\` with a reason. A \`cancelled\` job hit its time limit or was stopped by hand, so its changed lines may be unchecked." \
+              "" \
+              "\`.github/workflows/auto-issues.yml\` opened this issue. It comments here for each further merged pull request and never closes it, so close it once every one listed has been dealt with." \
+              | gh issue create --repo "$REPO" --title "$title" --body-file -
+            echo "$JOB_NAME $conclusion on merged #$pull; opened a tracking issue."
           fi

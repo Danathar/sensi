@@ -40,7 +40,8 @@ follow that boundary:
 
 - **Documented**, because the capability is real and only lacked a page or a
   file: issue generation (#418, a workflow that opens an issue when the
-  scheduled release fails), multi-agent orchestration (#419), this strategy
+  scheduled release fails, or when the mutation check fails on a merged pull
+  request), multi-agent orchestration (#419), this strategy
   page (#420), the operations runbook (#423) and task traceability (#424).
 - **Waived to Hive** in `.acmm.yml`, because Hive already provides the
   capability outside this repository: the audit trail (#425).

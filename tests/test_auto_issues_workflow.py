@@ -1,4 +1,4 @@
-"""`.github/workflows/auto-issues.yml`: a failed scheduled Release opens an issue.
+"""`.github/workflows/auto-issues.yml`: a failure nobody would see opens an issue.
 
 The monthly `Release` run refuses to tag a version that is already released,
 so it fails every month until somebody bumps the manifest by hand (#669). A red
@@ -6,6 +6,10 @@ scheduled run tells nobody but whoever last edited its cron line, and no pull
 request carries its check. `auto-issues.yml` is what turns that failure into an
 issue someone sees; the maintainer decided on #669 that the run keeps failing
 and this reports it, rather than the run being made to pass.
+
+The same holds for CI's advisory `mutation (changed lines)` job, which can
+finish after its pull request has merged. The maintainer decided on #739 that
+it stays advisory and that such a failure is reported here.
 
 Two things are asserted, and both fail quietly when they drift:
 
@@ -22,7 +26,9 @@ Two things are asserted, and both fail quietly when they drift:
   limit ends that way; the tracking issue is found by exact title and by the
   Actions bot as author, since anyone can open an issue with that title; a
   listing that fails must fail the step, or it would read as "no issue open"
-  and file a duplicate.
+  and file a duplicate. The mutation report is run the same way: only a
+  mutation job that failed or was cancelled, on the commit a pull request has
+  merged into the default branch, may open or update its own tracking issue.
 """
 
 import json
@@ -44,13 +50,20 @@ _WORKFLOW = _WORKFLOWS / "auto-issues.yml"
 _JOB = "track"
 _STEP = "Report the failed scheduled run"
 
+_MUTATION_JOB = "mutation"
+_MUTATION_STEP = "Report a mutation failure on a merged pull request"
+
 _REPO = "Danathar/sensi"
 _RUN_URL = f"https://github.com/{_REPO}/actions/runs/1234567890"
 _SHA = "a" * 40
+_RUN_ID = "1234567890"
+_JOB_NAME = "mutation (changed lines)"
+_JOB_URL = f"{_RUN_URL}/job/987654321"
 
 # Written out here rather than read from the workflow, so a change to the title
 # has to be made in both places deliberately.
 _TITLE = "Scheduled run failing: Release"
+_MUTATION_TITLE = "Mutation check failed on a merged pull request"
 
 # Scheduled workflows `auto-issues.yml` deliberately does not watch, each with
 # the reason.
@@ -71,12 +84,12 @@ def _triggers(document: dict) -> dict:
     return document.get("on", document.get(True)) or {}
 
 
-def _step() -> dict:
-    for step in _load(_WORKFLOW)["jobs"][_JOB]["steps"]:
-        if step.get("name") == _STEP:
+def _step(job: str = _JOB, name: str = _STEP) -> dict:
+    for step in _load(_WORKFLOW)["jobs"][job]["steps"]:
+        if step.get("name") == name:
             return step
     raise AssertionError(
-        f"the {_JOB!r} job in auto-issues.yml has no step named {_STEP!r}; "
+        f"the {job!r} job in auto-issues.yml has no step named {name!r}; "
         "these tests cover its logic and must be updated with it"
     )
 
@@ -87,14 +100,15 @@ def test_the_workflow_exists_and_is_named() -> None:
     assert _load(_WORKFLOW)["name"] == "Auto issues"
 
 
-def test_it_runs_when_the_release_workflow_completes() -> None:
-    """It triggers only on a completed run of the workflow `release.yml` names."""
+def test_it_runs_when_the_release_or_ci_workflow_completes() -> None:
+    """It triggers only on a completed run of the two workflows, by their names."""
     release_name = _load(_WORKFLOWS / "release.yml")["name"]
+    ci_name = _load(_WORKFLOWS / "ci.yml")["name"]
 
     trigger = _triggers(_load(_WORKFLOW))
 
     assert set(trigger) == {"workflow_run"}, "it must run on nothing else"
-    assert trigger["workflow_run"]["workflows"] == [release_name]
+    assert trigger["workflow_run"]["workflows"] == [release_name, ci_name]
     assert trigger["workflow_run"]["types"] == ["completed"]
     assert "branches" not in trigger["workflow_run"], (
         "the shell compares the branch to the default branch; a filter here "
@@ -112,19 +126,22 @@ def test_it_watches_every_scheduled_workflow_not_reporting_for_itself() -> None:
     assert "Release" in scheduled, "release.yml no longer has a schedule"
 
     watched = set(_triggers(_load(_WORKFLOW))["workflow_run"]["workflows"])
+    ci_name = _load(_WORKFLOWS / "ci.yml")["name"]
+    assert ci_name not in scheduled, "CI is watched for pull requests, not a schedule"
 
-    assert watched == set(scheduled) - set(_SELF_REPORTING)
+    assert watched - {ci_name} == set(scheduled) - set(_SELF_REPORTING)
     assert set(_SELF_REPORTING) <= set(scheduled), (
         "a workflow listed as reporting for itself no longer runs on a schedule"
     )
 
 
-def test_only_the_job_that_files_issues_can_write_them() -> None:
-    """The token can write issues and nothing else, and only in the one job."""
+def test_only_the_jobs_that_file_issues_can_write_them() -> None:
+    """Each job's token can write issues and nothing else."""
     document = _load(_WORKFLOW)
 
     assert document["permissions"] == {}
-    assert document["jobs"][_JOB]["permissions"] == {"issues": "write"}
+    for job in document["jobs"].values():
+        assert job["permissions"] == {"issues": "write"}
 
 
 def test_it_runs_no_code_from_the_watched_run() -> None:
@@ -132,22 +149,59 @@ def test_it_runs_no_code_from_the_watched_run() -> None:
 
     document = _load(_WORKFLOW)
 
-    assert list(document["jobs"]) == [_JOB]
-    for step in document["jobs"][_JOB]["steps"]:
-        assert "uses" not in step, step
-        assert not _EXPRESSION.search(step.get("run", "")), (
-            f"step {step.get('name')!r} puts an expression in `run:`; the "
-            "workflow run's fields must reach the shell through `env:`"
-        )
+    assert list(document["jobs"]) == [_JOB, _MUTATION_JOB]
+    for job in document["jobs"].values():
+        assert "uses" not in job, job
+        for step in job["steps"]:
+            assert "uses" not in step, step
+            assert not _EXPRESSION.search(step.get("run", "")), (
+                f"step {step.get('name')!r} puts an expression in `run:`; the "
+                "workflow run's fields must reach the shell through `env:`"
+            )
+
+
+def test_each_job_runs_only_for_the_runs_it_reports() -> None:
+    """The Release job takes Release runs; the other, unpassed CI pull requests."""
+    jobs = _load(_WORKFLOW)["jobs"]
+
+    assert jobs[_JOB]["if"] == "github.event.workflow_run.name == 'Release'"
+    assert jobs[_MUTATION_JOB]["if"] == (
+        "github.event.workflow_run.name == 'CI' && "
+        "github.event.workflow_run.event == 'pull_request' && "
+        "github.event.workflow_run.conclusion != 'success'"
+    )
+
+
+def test_concurrency_is_per_job_so_a_passing_run_displaces_no_report() -> None:
+    """A skipped job joins no group; a workflow-level group would take every run."""
+    document = _load(_WORKFLOW)
+
+    assert "concurrency" not in document
+    for job in document["jobs"].values():
+        assert job["concurrency"] == {
+            "group": "auto-issues-${{ github.event.workflow_run.name }}",
+            "cancel-in-progress": False,
+        }
+
+
+def test_the_reported_job_is_the_one_ci_names() -> None:
+    """Renaming the mutation job in `ci.yml` would silently stop the reporting."""
+    ci_job = _load(_WORKFLOWS / "ci.yml")["jobs"]["mutation"]
+
+    assert ci_job["name"] == _JOB_NAME
+    assert _step(_MUTATION_JOB, _MUTATION_STEP)["env"]["JOB_NAME"] == _JOB_NAME
 
 
 @pytest.fixture(name="stubs")
 def stubs_fixture(tmp_path: Path) -> Path:
     """Build a PATH directory holding a recording `gh`.
 
-    Like the real one it fails without `--repo` (the job checks nothing out, so
-    it has no git remote to read), answers `issue list` with `$GH_ISSUES`
-    unless `$GH_LIST_FAIL` is set, and records each call's arguments and stdin.
+    Like the real one its `issue` commands fail without `--repo` (the jobs check
+    nothing out, so there is no git remote to read). It answers `issue list`
+    with `$GH_ISSUES` unless `$GH_LIST_FAIL` is set, answers `api` for a run's
+    jobs with `$GH_JOBS` and for a commit's pull requests with `$GH_PULLS`
+    unless `$GH_API_FAIL` names that path's last segment, and records each
+    call's arguments and stdin.
     """
 
     bin_dir = tmp_path / "bin"
@@ -157,10 +211,17 @@ def stubs_fixture(tmp_path: Path) -> Path:
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
         "arguments = sys.argv[1:]\n"
-        'body = "" if sys.stdin.isatty() or arguments[:2] == ["issue", "list"]'
-        " else sys.stdin.read()\n"
+        'reads = arguments[:2] in (["issue", "create"], ["issue", "comment"])\n'
+        'body = sys.stdin.read() if reads else ""\n'
         'with open(os.environ["GH_LOG"], "a", encoding="utf-8") as log:\n'
         '    log.write(json.dumps({"args": arguments, "stdin": body}) + "\\n")\n'
+        'if arguments[:1] == ["api"]:\n'
+        '    kind = arguments[1].split("?")[0].rsplit("/", 1)[-1]\n'
+        '    if os.environ.get("GH_API_FAIL") == kind:\n'
+        '        sys.stderr.write("gh: api failed\\n")\n'
+        "        sys.exit(1)\n"
+        '    print(os.environ["GH_" + kind.upper()])\n'
+        "    sys.exit(0)\n"
         'if "--repo" not in arguments:\n'
         '    sys.stderr.write("gh: no --repo; not a git repository\\n")\n'
         "    sys.exit(1)\n"
@@ -212,10 +273,6 @@ def _run(
 ) -> Result:
     """Run the step with the given workflow-run context and issue tracker."""
 
-    step = _step()
-    log = tmp_path / "gh.log"
-    log.write_text("", encoding="utf-8")
-
     context = {
         "github.token": "gh-token",
         "github.repository": _REPO,
@@ -228,6 +285,24 @@ def _run(
         "github.event.workflow_run.conclusion": conclusion,
         "github.event.workflow_run.html_url": _RUN_URL,
     }
+    stubbed = {
+        "GH_ISSUES": json.dumps(issues or []),
+        "GH_LIST_FAIL": "1" if list_fails else "",
+    }
+    return _execute(tmp_path, stubs, _step(), context, stubbed)
+
+
+def _execute(
+    tmp_path: Path,
+    stubs: Path,
+    step: dict,
+    context: dict[str, str],
+    stubbed: dict[str, str],
+) -> Result:
+    """Render the step's `env:`, run its script and collect the `gh` calls."""
+
+    log = tmp_path / "gh.log"
+    log.write_text("", encoding="utf-8")
 
     def render(value: str) -> str:
         def replace(match: re.Match[str]) -> str:
@@ -241,8 +316,7 @@ def _run(
         "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(tmp_path),
         "GH_LOG": str(log),
-        "GH_ISSUES": json.dumps(issues or []),
-        "GH_LIST_FAIL": "1" if list_fails else "",
+        **stubbed,
     }
     environment.update({k: render(v) for k, v in (step.get("env") or {}).items()})
 
@@ -364,3 +438,158 @@ def test_a_run_that_is_not_an_unattended_failure_touches_nothing(
 
     assert result.returncode == 0, result.stderr
     assert result.calls == []
+
+
+def _pull(
+    number: int = 733,
+    *,
+    merged_at: str | None = "2026-11-30T14:35:50Z",
+    head_sha: str = _SHA,
+    base: str = "master",
+    base_repo: str = _REPO,
+) -> dict:
+    return {
+        "number": number,
+        "merged_at": merged_at,
+        "head": {"sha": head_sha},
+        "base": {"ref": base, "repo": {"full_name": base_repo}},
+    }
+
+
+def _run_mutation(
+    tmp_path: Path,
+    stubs: Path,
+    *,
+    conclusion: str | None = "failure",
+    pulls: list[dict] | None = None,
+    issues: list[dict] | None = None,
+    api_fails: str = "",
+    list_fails: bool = False,
+) -> Result:
+    """Run the mutation report for a CI run whose mutation job ended `conclusion`.
+
+    `None` leaves the mutation job out of the run. A failed `pytest` job is
+    always listed first, so reading any job but the named one shows.
+    """
+
+    jobs = [{"name": "pytest (Python 3.14)", "conclusion": "failure"}]
+    if conclusion is not None:
+        jobs.append({"name": _JOB_NAME, "conclusion": conclusion, "html_url": _JOB_URL})
+    context = {
+        "github.token": "gh-token",
+        "github.repository": _REPO,
+        "github.event.repository.default_branch": "master",
+        "github.event.workflow_run.id": _RUN_ID,
+        "github.event.workflow_run.run_attempt": "2",
+        "github.event.workflow_run.head_sha": _SHA,
+    }
+    stubbed = {
+        "GH_JOBS": json.dumps({"total_count": len(jobs), "jobs": jobs}),
+        "GH_PULLS": json.dumps([_pull()] if pulls is None else pulls),
+        "GH_ISSUES": json.dumps(issues or []),
+        "GH_LIST_FAIL": "1" if list_fails else "",
+        "GH_API_FAIL": api_fails,
+    }
+    step = _step(_MUTATION_JOB, _MUTATION_STEP)
+    return _execute(tmp_path, stubs, step, context, stubbed)
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "cancelled"])
+def test_a_mutation_failure_on_a_merged_pull_request_opens_an_issue(
+    tmp_path: Path, stubs: Path, conclusion: str
+) -> None:
+    """The issue names the pull request, the job, the conclusion and the commit."""
+    result = _run_mutation(tmp_path, stubs, conclusion=conclusion)
+
+    assert result.returncode == 0, result.stderr
+    assert [call["args"] for call in result.starting("api")] == [
+        ["api", f"repos/{_REPO}/actions/runs/{_RUN_ID}/attempts/2/jobs?per_page=100"],
+        ["api", f"repos/{_REPO}/commits/{_SHA}/pulls?per_page=100"],
+    ]
+    (create,) = result.starting("issue", "create")
+    assert create["args"][create["args"].index("--title") + 1] == _MUTATION_TITLE
+    assert create["args"][create["args"].index("--repo") + 1] == _REPO
+    assert "- Pull request: #733" in create["stdin"]
+    assert f"- Job: {_JOB_URL}" in create["stdin"]
+    assert f"- Conclusion: `{conclusion}`" in create["stdin"]
+    assert f"- Commit: {_SHA}" in create["stdin"]
+    assert not result.starting("issue", "comment")
+    assert not result.starting("issue", "close")
+
+
+def test_a_further_mutation_failure_comments_on_the_open_issue(
+    tmp_path: Path, stubs: Path
+) -> None:
+    """One tracking issue: a later merged pull request is added to the oldest."""
+    issues = [_issue(9, title=_MUTATION_TITLE), _issue(7, title=_MUTATION_TITLE)]
+
+    result = _run_mutation(tmp_path, stubs, pulls=[_pull(741)], issues=issues)
+
+    assert result.returncode == 0, result.stderr
+    assert not result.starting("issue", "create")
+    (comment,) = result.starting("issue", "comment")
+    assert comment["args"][2] == "7"
+    assert "#741" in comment["stdin"]
+    assert _JOB_URL in comment["stdin"]
+    assert _SHA in comment["stdin"]
+
+
+def test_the_mutation_report_ignores_other_tracking_issues(
+    tmp_path: Path, stubs: Path
+) -> None:
+    """Neither the Release issue nor a look-alike from a person is reused."""
+    issues = [_issue(3, title=_MUTATION_TITLE, author="someone"), _issue(4)]
+
+    result = _run_mutation(tmp_path, stubs, issues=issues)
+
+    assert result.returncode == 0, result.stderr
+    assert len(result.starting("issue", "create")) == 1
+    assert not result.starting("issue", "comment")
+
+
+@pytest.mark.parametrize("conclusion", ["success", "skipped", None])
+def test_a_red_run_whose_mutation_job_did_not_fail_reports_nothing(
+    tmp_path: Path, stubs: Path, conclusion: str | None
+) -> None:
+    """Another job turning the run red is not a mutation result."""
+    result = _run_mutation(tmp_path, stubs, conclusion=conclusion)
+
+    assert result.returncode == 0, result.stderr
+    assert not result.starting("issue")
+
+
+@pytest.mark.parametrize(
+    "pulls",
+    [
+        [],
+        [_pull(merged_at=None)],
+        [_pull(head_sha="b" * 40)],
+        [_pull(base="release/2026.12.0")],
+        [_pull(base_repo="someone/sensi")],
+    ],
+    ids=["none", "not-merged", "superseded-head", "other-branch", "other-repo"],
+)
+def test_a_mutation_failure_without_a_merge_of_that_commit_reports_nothing(
+    tmp_path: Path, stubs: Path, pulls: list[dict]
+) -> None:
+    """Only the commit a pull request merged into the default branch counts."""
+    result = _run_mutation(tmp_path, stubs, pulls=pulls)
+
+    assert result.returncode == 0, result.stderr
+    assert not result.starting("issue")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [{"api_fails": "jobs"}, {"api_fails": "pulls"}, {"list_fails": True}],
+    ids=["jobs", "pulls", "issues"],
+)
+def test_a_failed_lookup_fails_the_mutation_report(
+    tmp_path: Path, stubs: Path, failure: dict
+) -> None:
+    """A call that failed must not read as nothing to report, or none open."""
+    result = _run_mutation(tmp_path, stubs, **failure)
+
+    assert result.returncode != 0
+    assert not result.starting("issue", "create")
+    assert not result.starting("issue", "comment")
