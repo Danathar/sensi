@@ -1,8 +1,9 @@
 """README.md's paragraph on where the credentials live is a hand copy nothing reads.
 
 Under "Only one Sensi account can be configured at a time", the README tells a
-user where their Sensi credentials are kept on disk (`.storage/sensi`), why a
-second account is refused (`single_config_entry`), and - since #411 - that the
+user where their Sensi credentials are kept on disk (`.storage/sensi`, one
+record per config entry), that a second account is refused
+(`single_config_entry`), and - since #411 - that the
 config entry holds no credentials at all, and that the refresh-token copy and
 the login and password older versions left there are removed the first time
 this version starts.
@@ -85,11 +86,12 @@ def test_the_paragraph_is_where_the_tests_look() -> None:
 async def test_the_store_path_is_the_one_home_assistant_writes(
     hass: HomeAssistant,
 ) -> None:
-    """Claim: "Credentials live in a single domain-keyed store (`.storage/sensi`)".
+    """Claim: "Credentials live in Home Assistant's store (`.storage/sensi`)".
 
     The path is computed by Home Assistant's own Store for the integration's
     key, so it follows whatever STORAGE_KEY is, and the key must be the
-    domain for "domain-keyed" to hold.
+    domain for that path to be the one named. Inside it, each config entry
+    has its own record (tests/test_auth.py, TestPerEntryStore).
     """
     claimed = re.findall(r"`(\.storage/[^`]+)`", _paragraph())
     assert len(claimed) == 1, claimed

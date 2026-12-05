@@ -1119,6 +1119,34 @@ class TestTokenRefresh:
         ):
             await client.try_refresh_access_token()
 
+    async def test_rotated_tokens_go_to_the_clients_own_entry(
+        self, hass: HomeAssistant, mock_coordinator
+    ) -> None:
+        """The refresh names the entry, so the store writes that entry's record.
+
+        The store keeps one record per config entry. A refresh that did not
+        say which entry it was for could not keep a second account's tokens
+        apart from the first's.
+        """
+        client = mock_coordinator.client
+        sent = client._config.refresh_token
+        fresh = AuthenticationConfig(
+            refresh_token="refresh2",
+            access_token="access2",
+            expires_at=99_999_999_999,
+            user_id="user",
+        )
+
+        with patch(
+            "custom_components.sensi.client.refresh_access_token",
+            AsyncMock(return_value=fresh),
+        ) as mock_refresh:
+            await client.try_refresh_access_token()
+
+        mock_refresh.assert_awaited_once_with(
+            hass, mock_coordinator.config_entry.entry_id, sent
+        )
+
     async def test_a_rejected_token_is_not_disguised_as_a_connection_error(
         self, client: SensiClient
     ) -> None:

@@ -79,7 +79,7 @@ You should end up with one device per thermostat and its related entities.
 <img width="378" alt="Device page" src="https://github.com/user-attachments/assets/0b8bd8a9-7c6d-4569-b3ef-cf08c828cfca" />
 <img width="376" alt="Entity list" src="https://github.com/user-attachments/assets/d45e65c3-7595-4063-a689-7e6f9f280499" />
 
-Only one Sensi account can be configured at a time. Credentials live in a single domain-keyed store (`.storage/sensi`), so a second config entry would overwrite the first account's tokens; the integration declares `single_config_entry` to prevent that. The config entry itself holds no credentials. Older versions kept a copy of the refresh token in it, and upstream v1.0 to v1.2 kept your Sensi login and password there; both are removed the first time this version starts.
+Only one Sensi account can be configured at a time. Credentials live in Home Assistant's store for this integration (`.storage/sensi`), with one record per config entry. Adding a second account is not enabled yet, so the integration declares `single_config_entry`. The config entry itself holds no credentials. Older versions kept a copy of the refresh token in it, and upstream v1.0 to v1.2 kept your Sensi login and password there; both are removed the first time this version starts.
 
 ## What you get
 
@@ -206,7 +206,16 @@ After the restart, the integration's page under **Settings → Devices & service
 
 ### Going back
 
-Reverse the steps: remove this fork's download in HACS, download upstream's, restart. The config entry and entities carry over the same way.
+This fork now stores credentials in a layout that upstream and this fork's earlier releases do not read, so what going back takes depends on the upstream version.
+
+**Upstream v2.0.0 to v2.2.4:** reverse the steps: remove this fork's download in HACS, download that version of upstream's, restart. The config entry and entities carry over. Home Assistant asks you to reauthenticate; enter a new refresh token once.
+
+**Upstream v2.3.0:** reversing the steps is not enough. v2.3.0 cannot sign in while this fork's `.storage/sensi` is there, and reauthenticating does not help. Set the integration up again:
+
+1. Remove the integration from **Settings → Devices & services**.
+2. In HACS, remove this fork's download and download upstream's.
+3. Stop Home Assistant and delete `<config directory>/.storage/sensi`.
+4. Start Home Assistant and add the integration again with a new refresh token.
 
 ### HACS default listing
 
@@ -246,6 +255,8 @@ Further reading in [docs/](docs/): [quality.md](docs/quality.md), [metrics/](doc
 ## Breaking changes
 
 ### This fork
+
+**Stored credentials are now kept per config entry.** `.storage/sensi` holds one record per config entry instead of a single record for the whole integration. Upgrading from an earlier release of this fork moves the record automatically. Going back to one asks you to reauthenticate with a new refresh token once. Going back to upstream depends on its version, and v2.3.0 needs the integration set up again: see [Going back](#going-back).
 
 **WiFi strength is now WiFi quality, in %.** The `wifi_strength` diagnostic sensor reports the thermostat's `wifi_connection_quality`, a 0-100 value, but declared it as a `signal_strength` measurement in `dB`. Real signal strength is negative dBm, so the sensor was recording and charting a mislabelled quantity. It now reports a percentage with no device class, and is named *Wifi quality*.
 
