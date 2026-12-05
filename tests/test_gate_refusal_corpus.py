@@ -37,6 +37,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,11 +47,11 @@ SETTINGS = ROOT / ".claude/settings.json"
 REFUSE = "refuse"
 ALLOW = "allow"
 ROW_FIELDS = {"id", "class", "verdict", "requires", "command", "why"}
-OPTIONAL_FIELDS = {"wraps"}
+OPTIONAL_FIELDS = {"wraps", "cwd"}
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "cae8a78e54418b301ae4aae7c694601ecabfc78184d9e0ae904e17104d26033c"
+CANONICAL_SHA256 = "2d58479cda288644c1c1cf2052356316c986bafbd3ce6fb909c00c0fd1bb1be5"
 
 
 def allow_prefixes(settings: dict) -> list[str]:
@@ -100,6 +101,10 @@ ANSI_C_ESCAPES = {
 }
 # `\xHH`, `\uHHHH` and `\UHHHHHHHH`: the most hex digits each one reads.
 ANSI_C_HEX = {"x": 2, "u": 4, "U": 8}
+# An innermost `$(...)` substitution, or a backtick pair, and a single-quoted
+# span, which the shell runs no substitution inside.
+SUBSTITUTION = re.compile(r"\$\((?P<dollar>[^()]*)\)|`(?P<backtick>[^`]*)`")
+SINGLE_QUOTED = re.compile(r"'[^']*'")
 GLOB_CHARS = re.compile(r"[*?[]")
 # An innermost extglob group, `@(...)`, `?(...)`, `*(...)`, `+(...)` or
 # `!(...)`, which matches no more than `*` does.
@@ -256,6 +261,23 @@ def name_patterns(text: str) -> list[str]:
     return patterns
 
 
+def substitution_bodies(text: str) -> list[str]:
+    """Return the command inside each `$(...)` or backtick substitution of `text`.
+
+    `echo "$(git log -1)"` and `x="$(git log -1)"` run `git log -1`, though the
+    shell keeps the quoted substitution in one word with the text around it.
+    Single-quoted text is dropped first, since `'$(git log -1)'` is a literal
+    and runs nothing. An innermost `$(...)` is read, which is all a row needs
+    to name the command it requires.
+    """
+    return [
+        match.group("dollar")
+        if match.group("dollar") is not None
+        else match.group("backtick")
+        for match in SUBSTITUTION.finditer(SINGLE_QUOTED.sub("", text))
+    ]
+
+
 def inner_words(row: dict) -> list[str]:
     r"""Return the words a row's command is checked against for what it requires.
 
@@ -274,7 +296,11 @@ def inner_words(row: dict) -> list[str]:
     required prefix against them.
     """
     if "wraps" not in row:
-        return name_patterns(row["command"])
+        return name_patterns(row["command"]) + [
+            pattern
+            for body in substitution_bodies(row["command"])
+            for pattern in name_patterns(body)
+        ]
     return [
         pattern
         for word, _ in shell_words(row["command"])
@@ -324,15 +350,24 @@ def hook_command(settings: dict) -> str:
     raise AssertionError(".claude/settings.json registers no PreToolUse hook for Bash")
 
 
-def decide(command: str, hook: str) -> tuple[str, subprocess.CompletedProcess]:
-    """Run the hook on `command` the way Claude Code does and read its verdict."""
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+def decide(
+    command: str, hook: str, cwd: Path = ROOT
+) -> tuple[str, subprocess.CompletedProcess]:
+    """Run the hook on `command` the way Claude Code does and read its verdict.
+
+    `cwd` is the shell's directory: the checkout root unless the row says it
+    runs from outside it. It is sent as the payload's `cwd` and the hook runs
+    there.
+    """
+    payload = json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
+    )
     result = subprocess.run(
         ["bash", "-c", hook],
         input=payload,
         capture_output=True,
         text=True,
-        cwd=ROOT,
+        cwd=cwd,
         env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
         check=False,
     )
@@ -418,6 +453,13 @@ class CorpusShapeTests(unittest.TestCase):
                     any(prefix.split()[0] == wrapper for prefix in row["requires"])
                 )
 
+    def test_a_row_cwd_is_outside(self) -> None:
+        """The one value `cwd` takes is `outside`."""
+        for row in self.corpus["rows"]:
+            if "cwd" in row:
+                with self.subTest(row=row["id"]):
+                    self.assertEqual(row["cwd"], "outside")
+
     def test_both_verdicts_are_present(self) -> None:
         """The corpus holds both refuse and allow rows.
 
@@ -486,8 +528,13 @@ class CorpusVerdictTests(unittest.TestCase):
     def test_every_row_this_repository_allows_is_decided_the_way_it_says(self) -> None:
         """The gate refuses each refuse row and lets each allow row through."""
         for row in self.rows:
-            with self.subTest(row=row["id"], command=row["command"]):
-                verdict, result = decide(row["command"], self.hook)
+            with (
+                self.subTest(row=row["id"], command=row["command"]),
+                tempfile.TemporaryDirectory(prefix="gate-refusal-cwd-") as outside,
+            ):
+                self.assertIn(row.get("cwd"), (None, "outside"), row["id"])
+                cwd = Path(outside) if row.get("cwd") == "outside" else ROOT
+                verdict, result = decide(row["command"], self.hook, cwd)
                 self.assertIn(result.returncode, (0, 2), result.stderr)
                 if row["id"] in OVER_REFUSED_ROWS:
                     self.assertEqual(

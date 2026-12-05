@@ -191,7 +191,12 @@ supply-chain concern.
   command line that names git (`env -C /tmp sh -c 'git diff -- x .env'`).
   `unshare -w DIR`, `-R DIR`, `--wd=DIR`, `--root=DIR` and any unique prefix
   of those long options (`--r=DIR` is `--root=DIR`) are refused the same
-  way. A shell keyword in front of a command (`if`,
+  way. So is git behind `systemd-run`, `flatpak-spawn`, `bwrap` or `nsenter`,
+  whatever options they are given, since each starts it in a folder and an
+  environment of its own (`bwrap --chdir /tmp`, `flatpak-spawn
+  --directory=/tmp`, `systemd-run --user`, which starts it in the home
+  folder). A session whose own directory, as the payload reports it, is outside
+  the checkout counts as having left it: an earlier call's `cd` carries over. A shell keyword in front of a command (`if`,
   `then`, `else`, `do`, `while`, `!`, `{`) is not its name: in `if true; then
   HOME=planted; git diff; fi` the hook reads the assignment, the `unset` or
   the `cd` after the keyword as it would without one. The same holds for

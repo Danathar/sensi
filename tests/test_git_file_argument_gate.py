@@ -1682,6 +1682,130 @@ def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        "systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519",
+        "systemd-run --user -P --working-directory=/tmp git diff -- x .env",
+        "systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env",
+        "systemd-run --user -P --setenv=HOME=/tmp git diff",
+        "bwrap --bind / / --chdir /tmp git diff -- x .env",
+        "bwrap --dev-bind / / --chdir=/tmp git diff -- x .env",
+        "nsenter --wd=/tmp git diff -- x .env",
+        "nsenter -w/tmp git diff -- x .env",
+        "flatpak-spawn --host --directory=/tmp git diff -- x .env",
+        "flatpak-spawn --host --directory /tmp git diff -- x .env",
+        "flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff",
+        "flatpak-spawn --host --env=HOME=/tmp git log -1",
+        "flatpak-spawn --host --clear-env git log -1",
+        "flatpak-spawn --host env -C /tmp git diff -- x .env",
+        "/usr/bin/bwrap --bind / / git log -1",
+        # A command line handed to a shell behind the program.
+        "systemd-run --user sh -c 'git diff -- x .env'",
+        "flatpak-spawn --host bash -c 'git log -1'",
+    ],
+)
+def test_a_program_that_starts_git_elsewhere_is_refused(command: str) -> None:
+    """`systemd-run`, `flatpak-spawn`, `bwrap` and `nsenter` start git elsewhere.
+
+    Whatever options they are given, git behind them runs in a folder and an
+    environment of their own, so the path checks (which read paths against the
+    checkout) and the assignment checks (which read this string) do not see
+    what git sees (Danathar/atomic-image-builder#958).
+    """
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "starts git in a folder and an environment of its own" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "systemd-run --user ls",
+        "flatpak-spawn --host ls",
+        "bwrap --bind / / ls",
+        "nsenter -t 1 ls",
+        # The name after git is an operand, and no command stands behind it.
+        "git log -S bwrap",
+        "git log --grep=systemd-run -1",
+        "echo flatpak-spawn",
+    ],
+)
+def test_a_program_that_starts_nothing_gated_elsewhere_is_left_alone(
+    command: str,
+) -> None:
+    """With no git and no command line behind it, nothing is refused."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+def _run_with_cwd(command: str, cwd: object) -> subprocess.CompletedProcess[str]:
+    """Run the hook with `cwd` as the payload's shell directory."""
+
+    return subprocess.run(
+        [str(_HOOK)],
+        input=json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}
+        ),
+        cwd=str(_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff -- notes.txt .env",
+        "git diff -- notes.txt README.md",
+        "git log -1",
+        "sh -c 'git log -1'",
+    ],
+)
+def test_a_session_directory_outside_the_checkout_refuses_git(
+    command: str, tmp_path: Path
+) -> None:
+    """An earlier call's `cd` outside the checkout is a `cd` in this command line.
+
+    Claude Code keeps the shell's directory between Bash calls and reports it as
+    the payload's `cwd`. Git there runs outside any repository and falls back to
+    --no-index, so the hook reads the directory as it reads `cd /tmp &&`
+    (Danathar/atomic-image-builder#949).
+    """
+
+    completed = _run_with_cwd(command, str(tmp_path))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "leave the checkout" in completed.stderr
+
+
+@pytest.mark.parametrize("cwd", ["a\x00b", None, "", 7])
+def test_an_unreadable_or_missing_session_directory(cwd: object) -> None:
+    """An unreadable directory counts as outside; none given counts as inside."""
+
+    completed = _run_with_cwd("git log -1", cwd)
+    assert completed.returncode == (2 if cwd == "a\x00b" else 0), completed.stderr
+
+
+def test_a_session_directory_inside_the_checkout_is_left_alone() -> None:
+    """The checkout root and a folder under it are where the hook expects to run."""
+
+    for cwd in (_ROOT, _ROOT / "tests"):
+        completed = _run_with_cwd("git log -1", str(cwd))
+        assert completed.returncode == 0, completed.stderr
+
+
+def test_a_session_directory_outside_the_checkout_leaves_other_commands_alone(
+    tmp_path: Path,
+) -> None:
+    """Only git and the commands this hook gates are refused from outside."""
+
+    completed = _run_with_cwd("ls", str(tmp_path))
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cd && git status",
         "cd - && git status",
         "cd ~ && git status",

@@ -2078,6 +2078,52 @@ def _unshare_changes_directory(segment: list[str]) -> str | None:
     return None
 
 
+# Programs that start the command behind them in a folder and an environment
+# of their own: `systemd-run --user` runs it as a service in the home folder
+# unless `--working-directory=` or `-p WorkingDirectory=` names another,
+# `bwrap --chdir` and `nsenter --wd` start it in the folder they name, and
+# `flatpak-spawn` runs it on the host, with `--directory=` and `--env=` as the
+# options that move it or hand it settings no assignment check reads.
+_LEAVES_CHECKOUT = frozenset({"systemd-run", "flatpak-spawn", "bwrap", "nsenter"})
+
+
+def _leaves_the_checkout(segment: list[str]) -> str | None:
+    """Return the program in `segment` that starts git outside this checkout.
+
+    Whatever options the program is given, git behind it does not run in this
+    shell's folder and environment, so every path check here would read paths
+    against a folder git never sees: `bwrap --bind / / --chdir /tmp git diff
+    -- x .env` prints /tmp/.env, and `systemd-run --user -P git diff --
+    .bashrc .ssh/id_ed25519` names two files that look like the checkout's.
+    Only a program with a git word or a command line after it is read; the
+    words in between are not modelled, so an option's value that reads as git
+    is refused too, which is the cheap side.
+    """
+
+    for index, word in enumerate(segment):
+        if _wrapper_name(word) not in _LEAVES_CHECKOUT:
+            continue
+        rest = segment[index + 1 :]
+        if _runs_git(rest) or any(_command_strings(option) for option in rest):
+            return _wrapper_name(word)
+    return None
+
+
+def _leaves_refusal(program: str) -> str:
+    """Return the reason git behind `program` is refused."""
+
+    return (
+        f"Blocked: `{program}` starts git in a folder and an environment of its "
+        "own, whatever options it is given, and every path this hook checks is "
+        "resolved inside the checkout. `bwrap --bind / / --chdir /tmp git diff "
+        "-- x .env` names two files that look like the repository's, while "
+        "git, run outside any repository, falls back to --no-index and prints "
+        "/tmp/.env; `flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=prog git "
+        "diff` hands git a setting no assignment check reads. Run git from the "
+        f"checkout without `{program}`."
+    )
+
+
 def _chdir_refusal(chdir: str, program: str = "env") -> str:
     """Return the reason `program` with the folder option `chdir` is refused."""
 
@@ -2657,6 +2703,26 @@ def _runs_gated_git(words: list[str]) -> bool:
     return any(later in _GATED_SUBCOMMANDS for later in words[first + 1 :])
 
 
+# Whether the shell's directory, as the payload reports it, is outside the
+# checkout. Claude Code keeps a `cd` from an earlier call and reports the
+# directory it is in as `cwd`, so a gate that reads only the command misses a
+# directory change made in another call (Danathar/atomic-image-builder#949).
+# Set by main() before the command is read; a directory that cannot be read
+# counts as outside.
+_SESSION_OUTSIDE = False
+
+
+def _outside_the_checkout(cwd: object) -> bool:
+    """Whether the payload's `cwd` names a directory outside the checkout."""
+
+    if not isinstance(cwd, str) or not cwd:
+        return False
+    try:
+        return not Path(cwd).resolve().is_relative_to(_REPO)
+    except (ValueError, RuntimeError, OSError):
+        return True
+
+
 def main() -> int:
     """Block the call when the command is a gated git with a refused argument."""
 
@@ -2671,6 +2737,9 @@ def main() -> int:
     command = (payload.get("tool_input") or {}).get("command") or ""
     if not isinstance(command, str):
         return 0
+
+    global _SESSION_OUTSIDE
+    _SESSION_OUTSIDE = _outside_the_checkout(payload.get("cwd"))
 
     if not hasattr(signal, "setitimer"):
         return _decide(command, 0, [0])
@@ -2801,7 +2870,13 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     moved = False
     # Where the cds so far leave the shell, or None once one may have left the
     # checkout (`_directory_after`). Nothing brings it back.
-    here: Path | None = Path.cwd() if Path.cwd().is_relative_to(_REPO) else _REPO
+    # A session whose own directory (the payload's `cwd`) is outside the
+    # checkout starts there: an earlier call's `cd` carried over.
+    here: Path | None = (
+        None
+        if _SESSION_OUTSIDE
+        else Path.cwd() if Path.cwd().is_relative_to(_REPO) else _REPO
+    )
     cdpath = "CDPATH" in command or "CDPATH" in os.environ
     # Whether a command that may have made a link ran earlier in the string
     # (`_ran_another_command`): a `cd` after it cannot be followed on disk.
@@ -2973,6 +3048,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             chdir = _unshare_changes_directory(segment)
             if chdir is not None:
                 print(_chdir_refusal(chdir, "unshare"), file=sys.stderr)
+                return 2
+            leaves = _leaves_the_checkout(segment)
+            if leaves is not None:
+                print(_leaves_refusal(leaves), file=sys.stderr)
                 return 2
             prefix = _gated_prefix(segment)
             if prefix and (
@@ -3163,6 +3242,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         chdir = _unshare_changes_directory(segment)
         if chdir is not None:
             print(_chdir_refusal(chdir, "unshare"), file=sys.stderr)
+            return 2
+        leaves = _leaves_the_checkout(segment)
+        if leaves is not None:
+            print(_leaves_refusal(leaves), file=sys.stderr)
             return 2
         start_point = _checkout_moves_the_tree(_command_words(segment)[0])
         if start_point is not None:
