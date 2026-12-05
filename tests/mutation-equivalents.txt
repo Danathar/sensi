@@ -383,7 +383,7 @@ mutant: rest = segment[index + 0 :]
 reason: equivalent; the extra word is unshare itself, which is not git, holds no command string and starts with neither - nor --, so the checks and the option walk read nothing from it
 
 file: custom_components/sensi/auth.py
-line: 488
+line: 505
 original: elif legacy is not None:
 mutant: elif True:
 reason: equivalent; when legacy is None, record is already None, so assigning legacy to it changes nothing
