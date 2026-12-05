@@ -127,10 +127,8 @@ supply-chain concern.
   is one shaped like a brace expansion (a `{`, then a `,` or `..`, then a
   `}`) or a process substitution (`<(`/`>(`). This is a blanket catch-all on
   top of the specific option refusals above, not a replacement for them.
-  A call that only prints or saves one double-quoted substitution, such as
-  `echo "$(git log -1)"` or `x="$(git log -1)"`, is judged by the command
-  inside it. A quoted or assigned backtick substitution is read the same way
-  and refused when the command inside it is.
+  The command inside a quoted or assigned backtick substitution is also read
+  on its own, and the call is refused when that command is.
   The rest of what the hook refuses is the shared refusal corpus
   (the gate-refusal-corpus fixture under the tests directory), which every
   repository of the fleet runs its own gate against. The gate-refusal docs

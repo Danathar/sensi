@@ -209,8 +209,6 @@ Each rests on a documented property of the permission matcher, not on a guess:
   `cwd` is outside the checkout.
 * A word that is one backtick substitution, quoted or assigned
   (`x="`git log --output=x -1`"`), has its body read as a command of its own.
-  A whole call that only prints or saves one double-quoted `$(...)`
-  (`_QUOTED_CAPTURE`) is judged as that body, so `x="$(git log -1)"` passes.
 * git's own global options - `git -c diff.external=prog diff`,
   `--config-env`, `--exec-path` - which do reach git and do load a program.
   `Bash(git diff:*)` is `Bash(git diff *)`: the space is part of the rule, so
@@ -758,21 +756,6 @@ _COMMAND_STRING = re.compile(r"[\s;&|()<>`'\"]")
 # letters it can only end where the cluster does, and only a few cuts are read.
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+")
 _GUARDED_START = re.compile(r"(?:git|gh|python3|ruff)\b")
-
-# A whole call that only prints or saves one double-quoted `$(...)`:
-# `echo "$(git log -1)"`, `x="$(git log -1)"`, `x=("$(git log -1)")`. bash runs
-# the body and nothing else of consequence, so the body is judged on its own.
-# Anything beside it (an earlier `export`, a second command, a redirection)
-# fails the match, and so does a body with a quote, a parenthesis, a `$`, a
-# backtick or a backslash (Danathar/atomic-image-builder#955 and #958).
-_QUOTED_CAPTURE = re.compile(
-    # `echo `, or `NAME=` with the `(` of a list value.
-    r"(?:echo |[A-Za-z_][A-Za-z0-9_]*=(\()?)"
-    # The quoted substitution and nothing else inside the quotes.
-    r'"\$\((?P<body>[^()$`"\'\\]*)\)"'
-    # The `)` of the list value, when one was opened.
-    r"(?(1)\))"
-)
 
 # A word that is one backtick substitution, alone or as an assigned value:
 # `echo "`git log --output=x -1`"` runs the git inside the quotes.
@@ -2823,10 +2806,6 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     `depth` is how many command strings `command` sits inside, and `checks`
     counts the strings read so far in this call, shared by every level.
     """
-
-    captured = _QUOTED_CAPTURE.fullmatch(command)
-    if captured is not None:
-        return _decide(captured["body"], depth, checks)
 
     try:
         command = _drop_quote_dollars(

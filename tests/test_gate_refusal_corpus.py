@@ -120,17 +120,32 @@ GIT_OPTIONS_WITH_VALUE = {
 }
 
 # Allow rows this gate refuses on purpose. The corpus says these commands may
-# be allowed; this gate is stricter and refuses them anyway, and the owner
-# decided to keep it that way when the same row met the same stricter gate in
-# aurora-zfs-simple (#713 has the link). Each id is expected to be refused,
-# and the list is checked both ways: a listed row the gate now allows fails,
-# and so does an id that is not an allow row run here, so an entry cannot go
-# stale.
+# be allowed; this gate is stricter and refuses them anyway. Each id is
+# expected to be refused, and the list is checked both ways: a listed row the
+# gate now allows fails, and so does an id that is not an allow row run here,
+# so an entry cannot go stale.
 #
 #   config-removal-allow-env-split-other-u  `env -S -u FOO git log -1`: the
 #       gate refuses every `env -S` / `--split-string` that names git, because
-#       the split string is a command its word scans never see.
-OVER_REFUSED_ROWS = frozenset({"config-removal-allow-env-split-other-u"})
+#       the split string is a command its word scans never see. The owner
+#       decided to keep it that way when the same row met the same stricter
+#       gate in aurora-zfs-simple (#713 has the link).
+#   allow-quoted-substitution-argument      `echo "$(git log -1)"`
+#   allow-quoted-substitution-assignment    `x="$(git log -1)"`
+#   allow-quoted-substitution-array         `x=("$(git log -1)")`
+#       The gate refuses a `$` in any word of a command string that runs
+#       `git diff`, `log` or `show`, quoted or not. The owner's standing
+#       ruling for syncing the shared command-refusal list (AGENTS.md in
+#       Danathar/atomic-image-builder) is to list an allow row that fails only
+#       because a gate is stricter on purpose, and assert it is still refused.
+OVER_REFUSED_ROWS = frozenset(
+    {
+        "allow-quoted-substitution-argument",
+        "allow-quoted-substitution-array",
+        "allow-quoted-substitution-assignment",
+        "config-removal-allow-env-split-other-u",
+    }
+)
 MAX_BRACE_WORDS = 32
 # An innermost `$(...)` substitution, or a backtick pair, and a single-quoted
 # span, which the shell runs no substitution inside.

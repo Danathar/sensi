@@ -1841,15 +1841,12 @@ def test_the_session_directory_check_reads_only_a_named_directory(
 @pytest.mark.parametrize(
     "command",
     [
-        'echo "$(git log -1)"',
-        'x="$(git log -1)"',
-        'x=("$(git log -1)")',
         'echo "`git log -1`"',
         'x="`git log -1`"',
     ],
 )
-def test_printing_or_saving_a_quoted_git_log_is_allowed(command: str) -> None:
-    """The command inside the substitution is judged on its own."""
+def test_a_quoted_backtick_git_log_is_allowed(command: str) -> None:
+    """Reading the body of the backticks refuses nothing in a plain `git log`."""
 
     completed = _run(_payload(command))
     assert completed.returncode == 0, completed.stderr
@@ -1864,13 +1861,13 @@ def test_printing_or_saving_a_quoted_git_log_is_allowed(command: str) -> None:
         'echo "`git log --output=x -1`"',
         'x+="`git log --output=x -1`"',
         'ls; x=("`git log --output=x -1`")',
-        # Anything beside the capture keeps the whole call refused.
-        'export GIT_EXTERNAL_DIFF=prog; echo "$(git diff HEAD~1)"',
-        'HOME=planted x="$(git log -p -1)"',
-        'echo "$(git log -1)" >out',
+        # A quoted `$(...)` around a gated git is refused whatever it runs.
+        'echo "$(git log -1)"',
+        'x="$(git log -1)"',
+        'x=("$(git log -1)")',
     ],
 )
-def test_a_quoted_substitution_that_reaches_further_is_refused(command: str) -> None:
+def test_a_quoted_substitution_around_git_is_refused(command: str) -> None:
     """Quotes keep the output one word, but bash still runs the git inside."""
 
     completed = _run(_payload(command))
