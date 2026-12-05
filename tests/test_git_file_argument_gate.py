@@ -33,6 +33,7 @@ bit or a broken shebang fails here too.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -1683,8 +1684,14 @@ def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
     ("command", "program"),
     [
         ("systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "systemd-run"),
-        ("systemd-run --user -P --working-directory=/tmp git diff -- x .env", "systemd-run"),
-        ("systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env", "systemd-run"),
+        (
+            "systemd-run --user -P --working-directory=/tmp git diff -- x .env",
+            "systemd-run",
+        ),
+        (
+            "systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env",
+            "systemd-run",
+        ),
         ("systemd-run --user -P --setenv=HOME=/tmp git diff", "systemd-run"),
         ("systemd-run --user -P sh -c 'git diff -- x .env'", "systemd-run"),
         ("bwrap --bind / / --chdir /tmp git diff -- x .env", "bwrap"),
@@ -1696,7 +1703,12 @@ def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
         ("nsenter --wdns=/tmp git diff -- x .env", "nsenter"),
         ("flatpak-spawn --host --directory=/tmp git diff -- x .env", "flatpak-spawn"),
         ("flatpak-spawn --host --directory /tmp git diff -- x .env", "flatpak-spawn"),
-        ("flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff", "flatpak-spawn"),
+        (
+            "flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff",
+            "flatpak-spawn",
+        ),
+        ("flatpak-spawn --host --env-fd=3 git diff", "flatpak-spawn"),
+        ("nsenter --w=/tmp git diff -- x .env", "nsenter"),
         ("flatpak-spawn --host --clear-env git log -p", "flatpak-spawn"),
     ],
 )
@@ -1726,6 +1738,10 @@ def test_a_wrapper_that_moves_git_or_changes_its_settings_is_refused(
         "bwrap --unshare-net git log -1",
         "nsenter -t 1 -m git log -1",
         "flatpak-spawn --host git log -1",
+        # A bare `--` is no abbreviation of a folder option.
+        "bwrap --unshare-net -- git status",
+        # A word without a dash is no short option, whatever letters it holds.
+        "nsenter -t 1 -U sudo -u www git log -1",
         # After git, or after a command line, the words are not the wrapper's.
         "bwrap --unshare-net git diff -- --chdir",
         "nsenter -t 1 sh -c 'git log -1' -w",
@@ -1806,6 +1822,59 @@ def test_a_session_directory_inside_the_checkout_changes_nothing(command: str) -
     for cwd in (str(_ROOT), str(_ROOT / "tests")):
         completed = _run_in(cwd, command)
         assert completed.returncode == 0, completed.stderr
+
+
+def test_the_session_directory_check_reads_only_a_named_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before `main` reads a payload, and for an empty `cwd`, nothing is outside."""
+
+    spec = importlib.util.spec_from_file_location("gate", _HOOK)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    assert gate._decide("git log -1", 0, [0]) == 0
+    monkeypatch.chdir(tmp_path)
+    assert gate._is_outside_checkout("") is False
+    assert gate._is_outside_checkout(None) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo "$(git log -1)"',
+        'x="$(git log -1)"',
+        'x=("$(git log -1)")',
+        'echo "`git log -1`"',
+        'x="`git log -1`"',
+    ],
+)
+def test_printing_or_saving_a_quoted_git_log_is_allowed(command: str) -> None:
+    """The command inside the substitution is judged on its own."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo "$(git log --output=x -1)"',
+        'x="$(cd /tmp && git log -p -1)"',
+        'x=("$(git log --output=x -1)")',
+        'echo "`git log --output=x -1`"',
+        'x+="`git log --output=x -1`"',
+        'ls; x=("`git log --output=x -1`")',
+        # Anything beside the capture keeps the whole call refused.
+        'export GIT_EXTERNAL_DIFF=prog; echo "$(git diff HEAD~1)"',
+        'HOME=planted x="$(git log -p -1)"',
+        'echo "$(git log -1)" >out',
+    ],
+)
+def test_a_quoted_substitution_that_reaches_further_is_refused(command: str) -> None:
+    """Quotes keep the output one word, but bash still runs the git inside."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
 
 
 def test_a_payload_without_a_session_directory_is_judged_as_before() -> None:

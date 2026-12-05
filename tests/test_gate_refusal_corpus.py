@@ -132,6 +132,10 @@ GIT_OPTIONS_WITH_VALUE = {
 #       the split string is a command its word scans never see.
 OVER_REFUSED_ROWS = frozenset({"config-removal-allow-env-split-other-u"})
 MAX_BRACE_WORDS = 32
+# An innermost `$(...)` substitution, or a backtick pair, and a single-quoted
+# span, which the shell runs no substitution inside.
+SUBSTITUTION = re.compile(r"\$\((?P<dollar>[^()]*)\)|`(?P<backtick>[^`]*)`")
+SINGLE_QUOTED = re.compile(r"'[^']*'")
 
 
 def ansi_c(text: str, start: int) -> tuple[str, int]:
@@ -259,13 +263,30 @@ def name_patterns(text: str) -> list[str]:
     return patterns
 
 
+def substitution_bodies(text: str) -> list[str]:
+    """Return the command inside each substitution of `text` the shell runs.
+
+    `echo "$(git log -1)"` and `x="$(git log -1)"` run `git log -1`, though
+    the shell keeps the quoted substitution in one word with the text around
+    it. Single-quoted text is dropped first, since `'$(git log -1)'` is a
+    literal and runs nothing. An innermost `$(...)` or a backtick pair is
+    read, as the canonical copy of this runner does.
+    """
+    return [
+        match["dollar"] if match["dollar"] is not None else match["backtick"]
+        for match in SUBSTITUTION.finditer(SINGLE_QUOTED.sub("", text))
+    ]
+
+
 def inner_words(row: dict) -> list[str]:
     r"""Return the words a row's command is checked against for what it requires.
 
     A row without `wraps` is read the way the shell reads its command line,
     so `{git,} diff`, `/usr/bin/g?t diff`, a bare `g?t diff`, `/usr/bin/g@(i)t
     diff` (an extglob group, read as `*`), `$'git' diff` and `$'\x67it' diff`
-    all name `git diff`, as they all run it. A quoted string stays one word,
+    all name `git diff`, as they all run it. Each substitution in it is read
+    as a command line too (`substitution_bodies`), so `x="$(git log -1)"`
+    names `git log`. A quoted string stays one word,
     so `env -S 'git diff ...'` names nothing without `wraps`. A wrapped row is
     read the way the shell hands it to the wrapper, and each of those words
     is read again as a command line, so `env -S 'git diff ...'` names
@@ -277,7 +298,11 @@ def inner_words(row: dict) -> list[str]:
     required prefix against them.
     """
     if "wraps" not in row:
-        return name_patterns(row["command"])
+        return name_patterns(row["command"]) + [
+            pattern
+            for body in substitution_bodies(row["command"])
+            for pattern in name_patterns(body)
+        ]
     return [
         pattern
         for word, _ in shell_words(row["command"])
@@ -570,6 +595,30 @@ class HarnessContractTests(unittest.TestCase):
         """Say the probed guard failed on its input rather than erroring."""
         self.assertEqual(result.errors, [])
         self.assertTrue(result.failures, "the guard let a broken input through")
+
+    def test_a_row_names_what_it_requires_inside_a_substitution(self) -> None:
+        """The shell runs a substitution inside double quotes too."""
+        for command in (
+            'echo "$(git diff /dev/null ./.env)"',
+            'x="`git diff /dev/null ./.env`"',
+        ):
+            with self.subTest(command=command):
+                row = {**self.ROW, "command": command}
+                result = probe(
+                    CorpusShapeTests,
+                    "test_a_row_requires_the_command_it_starts_with",
+                    corpus=self.corpus(row),
+                )
+                self.assertTrue(result.wasSuccessful())
+
+    def test_a_single_quoted_substitution_names_nothing(self) -> None:
+        """Single quotes keep `$(` and backticks literal, so nothing runs."""
+        for command in (
+            "x='$(git diff /dev/null ./.env)'",
+            "echo '`git diff /dev/null ./.env`'",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(substitution_bodies(command), [])
 
     def test_a_row_runs_only_when_every_prefix_it_requires_is_allowed(self) -> None:
         """A row naming two prefixes needs both of them allowed."""

@@ -207,6 +207,10 @@ Each rests on a documented property of the permission matcher, not on a guess:
   command starts in the home folder unless told otherwise) are refused the
   same way (`_wrapper_moves_git`), and so is any git run when the payload's
   `cwd` is outside the checkout.
+* A word that is one backtick substitution, quoted or assigned
+  (`x="`git log --output=x -1`"`), has its body read as a command of its own.
+  A whole call that only prints or saves one double-quoted `$(...)`
+  (`_QUOTED_CAPTURE`) is judged as that body, so `x="$(git log -1)"` passes.
 * git's own global options - `git -c diff.external=prog diff`,
   `--config-env`, `--exec-path` - which do reach git and do load a program.
   `Bash(git diff:*)` is `Bash(git diff *)`: the space is part of the rule, so
@@ -754,6 +758,25 @@ _COMMAND_STRING = re.compile(r"[\s;&|()<>`'\"]")
 # letters it can only end where the cluster does, and only a few cuts are read.
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+")
 _GUARDED_START = re.compile(r"(?:git|gh|python3|ruff)\b")
+
+# A whole call that only prints or saves one double-quoted `$(...)`:
+# `echo "$(git log -1)"`, `x="$(git log -1)"`, `x=("$(git log -1)")`. bash runs
+# the body and nothing else of consequence, so the body is judged on its own.
+# Anything beside it (an earlier `export`, a second command, a redirection)
+# fails the match, and so does a body with a quote, a parenthesis, a `$`, a
+# backtick or a backslash (Danathar/atomic-image-builder#955 and #958).
+_QUOTED_CAPTURE = re.compile(
+    # `echo `, or `NAME=` with the `(` of a list value.
+    r"(?:echo |[A-Za-z_][A-Za-z0-9_]*=(\()?)"
+    # The quoted substitution and nothing else inside the quotes.
+    r'"\$\((?P<body>[^()$`"\'\\]*)\)"'
+    # The `)` of the list value, when one was opened.
+    r"(?(1)\))"
+)
+
+# A word that is one backtick substitution, alone or as an assigned value:
+# `echo "`git log --output=x -1`"` runs the git inside the quotes.
+_BACKTICK_WORD = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*\+?=)?`(?P<body>[^`]*)`")
 
 # How deep a string may sit inside another (`bash -c "sh -c '...'"`), and how
 # many strings one call may hold, before the command is refused unread.
@@ -2096,7 +2119,8 @@ def _unshare_changes_directory(segment: list[str]) -> str | None:
 _WRAPPER_FOLDER_OPTIONS = {
     "bwrap": ("--chdir",),
     "nsenter": ("--wd", "--wdns"),
-    "flatpak-spawn": ("--directory", "--env", "--env-fd", "--clear-env"),
+    # `--env` itself is a prefix of `--env-fd`, so that entry covers both.
+    "flatpak-spawn": ("--directory", "--env-fd", "--clear-env"),
 }
 # Short options that carry the folder: `nsenter -w/tmp`.
 _WRAPPER_FOLDER_LETTERS = {"nsenter": "w"}
@@ -2800,6 +2824,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     counts the strings read so far in this call, shared by every level.
     """
 
+    captured = _QUOTED_CAPTURE.fullmatch(command)
+    if captured is not None:
+        return _decide(captured["body"], depth, checks)
+
     try:
         command = _drop_quote_dollars(
             _newlines_to_separators(_join_continuations(_strip_comments(command)))
@@ -2859,7 +2887,11 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # A quoted string handed to a shell (`bash -c '...'`, `script -qc '...'`)
     # is one word here, so it is read as a command of its own; see the header.
     for word in words:
-        for text in _command_strings(word):
+        strings = _command_strings(word)
+        backticked = _BACKTICK_WORD.fullmatch(word)
+        if backticked is not None:
+            strings += _command_strings(backticked["body"])
+        for text in strings:
             checks[0] += 1
             if depth >= _MAX_STRING_DEPTH or checks[0] > _MAX_STRING_CHECKS:
                 print(
@@ -2906,7 +2938,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     here: Path | None = (
         None
         if _SESSION_OUTSIDE
-        else Path.cwd() if Path.cwd().is_relative_to(_REPO) else _REPO
+        else Path.cwd()
+        if Path.cwd().is_relative_to(_REPO)
+        else _REPO
     )
     cdpath = "CDPATH" in command or "CDPATH" in os.environ
     # Whether a command that may have made a link ran earlier in the string
