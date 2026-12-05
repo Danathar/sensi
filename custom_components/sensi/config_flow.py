@@ -7,7 +7,6 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.core import DOMAIN as HOMEASSISTANT_DOMAIN, callback
 from homeassistant.data_entry_flow import FlowResult
 
 from .auth import (
@@ -34,10 +33,6 @@ AUTH_DATA_SCHEMA = vol.Schema(
 )
 
 
-# hass.data key: ids of the user flows that have reached the credential save.
-_SAVE_CLAIMS = f"{SENSI_DOMAIN}_save_claims"
-
-
 class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
     """Config flow for Sensi thermostat."""
 
@@ -46,11 +41,6 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
     # integration's store is the only copy. async_migrate_entry strips what
     # older versions left there.
     MINOR_VERSION = 2
-
-    @callback
-    def async_remove(self) -> None:
-        """Release this flow's claim on the credential save, if it made one."""
-        self.hass.data.get(_SAVE_CLAIMS, set()).discard(self.flow_id)
 
     async def _try_login(self, config: AuthenticationConfig) -> LoginResponse:
         """Check the credentials, without committing them.
@@ -72,6 +62,25 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
 
         return LoginResponse(errors=None, config=new_config)
 
+    def _unidentified_account_exists(self) -> bool:
+        """Return whether another account is set up, or being set up, without a user_id.
+
+        Tokens for an entry that does not exist yet are parked under the
+        account's user_id, and an account the token endpoint did not name is
+        parked under "" instead. Two such accounts would share that one
+        record, and the second save would overwrite the first account's
+        tokens. So an account without a user_id can be added only while no
+        other one is.
+        """
+        if any(not entry.unique_id for entry in self._async_current_entries()):
+            return True
+        # A flow that has not validated yet has no unique_id in its context,
+        # and does not know which account it is for.
+        return any(
+            "unique_id" in flow["context"] and not flow["context"]["unique_id"]
+            for flow in self._async_in_progress(include_uninitialized=True)
+        )
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
@@ -89,33 +98,23 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
                 # Before the save: an abort here means this account is already
                 # set up, and its stored credentials must be left alone.
                 self._abort_if_unique_id_configured()
-                # A different account may have taken the only allowed entry
-                # while the token was being validated. Home Assistant aborts
-                # this flow when that happens, but only outside this step, so
-                # the store would still get this account's tokens.
-                # Home Assistant adds the entry only after awaits of its own
-                # once this step returns, so a flow whose validation ends in
-                # that gap sees no entry yet. The first flow to reach the save
-                # claims it, with no await between the check and the claim,
-                # and holds the claim until the flow is removed; by then its
-                # entry exists or it never will.
-                claims: set[str] = self.hass.data.setdefault(_SAVE_CLAIMS, set())
-                if self._async_current_entries() or claims - {self.flow_id}:
-                    return self.async_abort(
-                        reason="single_instance_allowed",
-                        translation_domain=HOMEASSISTANT_DOMAIN,
-                    )
-                claims.add(self.flow_id)
-                try:
-                    # The entry does not exist yet, so there is no entry_id to
-                    # key the record by: park it under the account's user_id,
-                    # which the entry is created with as its unique_id, and
-                    # the entry moves it to its own record when it loads.
-                    await async_save_pending_config(self.hass, result.config)
-                except BaseException:
-                    # Nothing was accepted, so another flow may try again.
-                    claims.discard(self.flow_id)
-                    raise
+                # No await since async_set_unique_id: of two flows that both
+                # get here without a user_id, the second sees the first.
+                if not result.config.user_id and self._unidentified_account_exists():
+                    return self.async_abort(reason="account_not_identified")
+                # Another account may be added at the same time. Each account's
+                # tokens are parked under its own user_id, and every change to
+                # the store holds one lock, so neither flow can overwrite the
+                # other's record. A second flow for this same account is
+                # refused by async_set_unique_id above (already_in_progress)
+                # until this flow's entry exists, and by
+                # _abort_if_unique_id_configured after that.
+                #
+                # The entry does not exist yet, so there is no entry_id to key
+                # the record by: park it under the account's user_id, which the
+                # entry is created with as its unique_id, and the entry moves
+                # it to its own record when it loads.
+                await async_save_pending_config(self.hass, result.config)
                 return self.async_create_entry(
                     title=SENSI_NAME,
                     # The token lives in the store async_save_pending_config

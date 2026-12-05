@@ -79,7 +79,7 @@ You should end up with one device per thermostat and its related entities.
 <img width="378" alt="Device page" src="https://github.com/user-attachments/assets/0b8bd8a9-7c6d-4569-b3ef-cf08c828cfca" />
 <img width="376" alt="Entity list" src="https://github.com/user-attachments/assets/d45e65c3-7595-4063-a689-7e6f9f280499" />
 
-Only one Sensi account can be configured at a time. Credentials live in Home Assistant's store for this integration (`.storage/sensi`), with one record per config entry. Adding a second account is not enabled yet, so the integration declares `single_config_entry`. The config entry itself holds no credentials. Older versions kept a copy of the refresh token in it, and upstream v1.0 to v1.2 kept your Sensi login and password there; both are removed the first time this version starts.
+More than one Sensi account can be set up. To add another, use **Add Integration** again, pick **Sensi**, and paste a refresh token for that account. Each account gets its own config entry and its own devices, and adding an account that is already set up is refused. Each account's tokens are kept in its own record in Home Assistant's store for this integration (`.storage/sensi`), and never in the config entry. The config entry itself holds no credentials. Older versions kept a copy of the refresh token in it, and upstream v1.0 to v1.2 kept your Sensi login and password there; both are removed the first time this version starts.
 
 ## What you get
 
@@ -190,7 +190,9 @@ These fixes reach you only through this repository. They are not proposed upstre
 
 ### How to switch
 
-Nothing needs to be set up again. Both integrations use the domain `sensi`, the same entity unique IDs and the same credential store, so your config entry, device, entities, history and refresh token carry over. That includes config entries created by upstream releases before v1.4.2, which keyed the entry differently ([#232](https://github.com/Danathar/sensi/pull/232)).
+Nothing needs to be set up again. Both integrations use the domain `sensi` and the same entity unique IDs, so your config entry, device, entities and history carry over. That includes config entries created by upstream releases before v1.4.2, which keyed the entry differently ([#232](https://github.com/Danathar/sensi/pull/232)).
+
+Whether your refresh token carries over depends on the upstream version. From upstream v2.2.4 or earlier it does: this fork takes over the record those versions kept in `.storage/sensi`. Upstream v2.3.0 moved the tokens into the config entry. This fork keeps them out of it, in its own record per account in `.storage/sensi`, and does not read upstream's copy, so after switching from v2.3.0 Home Assistant asks you to reauthenticate once with a new refresh token. Reauthenticating also clears the copy upstream left in the config entry.
 
 Through HACS:
 
@@ -256,7 +258,7 @@ Further reading in [docs/](docs/): [quality.md](docs/quality.md), [metrics/](doc
 
 ### This fork
 
-**Stored credentials are now kept per config entry.** `.storage/sensi` holds one record per config entry instead of a single record for the whole integration. Upgrading from an earlier release of this fork moves the record automatically. Going back to one asks you to reauthenticate with a new refresh token once. Going back to upstream depends on its version, and v2.3.0 needs the integration set up again: see [Going back](#going-back).
+**Stored credentials are now kept per config entry.** `.storage/sensi` holds one record per config entry instead of a single record for the whole integration. Upgrading from an earlier release of this fork moves the record automatically. Going back to one asks you to reauthenticate with a new refresh token once. Going back to upstream depends on its version, and v2.3.0 needs the integration set up again: see [Going back](#going-back). Those earlier releases, and upstream before v2.3.0, keep one set of credentials for the whole integration, so remove all but one Sensi account before going back to one of them.
 
 **WiFi strength is now WiFi quality, in %.** The `wifi_strength` diagnostic sensor reports the thermostat's `wifi_connection_quality`, a 0-100 value, but declared it as a `signal_strength` measurement in `dB`. Real signal strength is negative dBm, so the sensor was recording and charting a mislabelled quantity. It now reports a percentage with no device class, and is named *Wifi quality*.
 

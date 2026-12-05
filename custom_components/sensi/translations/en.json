@@ -23,6 +23,9 @@
       "wrong_account": "That refresh token belongs to a different Sensi account"
     },
     "abort": {
+      "account_not_identified": "Sensi did not say which account this refresh token belongs to, so it cannot be added while another such account is set up",
+      "already_configured": "This Sensi account is already configured",
+      "already_in_progress": "This Sensi account is already being set up",
       "entry_not_found": "The configuration entry is no longer available",
       "reauth_successful": "Re-authentication was successful"
     }

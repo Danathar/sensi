@@ -1,20 +1,21 @@
 """README.md's paragraph on where the credentials live is a hand copy nothing reads.
 
-Under "Only one Sensi account can be configured at a time", the README tells a
-user where their Sensi credentials are kept on disk (`.storage/sensi`, one
-record per config entry), that a second account is refused
-(`single_config_entry`), and - since #411 - that the
+Under "More than one Sensi account can be set up", the README tells a user
+that a second account can be added (the manifest no longer declares
+`single_config_entry`), where their Sensi credentials are kept on disk
+(`.storage/sensi`, one record per config entry), and - since #411 - that the
 config entry holds no credentials at all, and that the refresh-token copy and
 the login and password older versions left there are removed the first time
 this version starts.
 
-Every one of those is a statement about code: the store's key, the manifest,
+Every one of those is a statement about code: the manifest, the store's key,
 and `async_migrate_entry`. The code side is tested (`tests/test_init.py` runs
-the migration, `tests/e2e/test_setup.py` checks a new entry is created empty),
-but before this module no test opened the paragraph, so changing the store
-path, dropping a credential from the migration's list or rewording the version
-range in the README went unnoticed. These tests read each claim and compare it
-with the code it describes.
+the migration, `tests/e2e/test_setup.py` checks a new entry is created empty,
+`tests/e2e/test_multiple_accounts.py` sets up two accounts), but before this
+module no test opened the paragraph, so changing the store path, dropping a
+credential from the migration's list or rewording the version range in the
+README went unnoticed. These tests read each claim and compare it with the
+code it describes.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ _README = _ROOT / "README.md"
 _COMPONENT = _ROOT / "custom_components" / "sensi"
 _MANIFEST = _COMPONENT / "manifest.json"
 
-_ANCHOR = "Only one Sensi account can be configured at a time."
+_ANCHOR = "More than one Sensi account can be set up."
 
 # The words the README uses for each credential, and the entry.data key each
 # one names. A key added to _LEGACY_ENTRY_CREDENTIALS needs a row here, and
@@ -104,14 +105,39 @@ async def test_the_store_path_is_the_one_home_assistant_writes(
     assert json.loads(_MANIFEST.read_text(encoding="utf-8"))["domain"] == STORAGE_KEY
 
 
-def test_the_declared_manifest_key_is_set() -> None:
-    """Claim: "the integration declares `single_config_entry`"."""
-    sentence = next(s for s in _sentences() if "declares" in s)
-    named = re.findall(r"declares `(\w+)`", sentence)
-    assert named == ["single_config_entry"], sentence
+def test_more_than_one_account_is_allowed() -> None:
+    """Claim: "More than one Sensi account can be set up".
 
+    With `single_config_entry` set, Home Assistant refuses to open the
+    add-integration form once one entry exists, so the paragraph's first
+    sentence would be false.
+    """
     manifest = json.loads(_MANIFEST.read_text(encoding="utf-8"))
-    assert manifest.get(named[0]) is True
+    assert manifest.get("single_config_entry") is not True
+
+
+def test_an_account_already_set_up_is_said_to_be_refused() -> None:
+    """Claim: "adding an account that is already set up is refused".
+
+    The user step aborts with `already_configured` for a user_id that already
+    has an entry (tests/test_config_flow.py); the README's words for it need
+    text to show, or the user sees the bare key.
+    """
+    phrase = "adding an account that is already set up is refused"
+    assert any(phrase in sentence for sentence in _sentences())
+    strings = json.loads((_COMPONENT / "strings.json").read_text(encoding="utf-8"))
+    assert "already_configured" in strings["config"]["abort"]
+
+
+def test_the_tokens_are_said_to_stay_out_of_the_config_entry() -> None:
+    """Claim: tokens are kept in `.storage/sensi` "and never in the config entry".
+
+    Unlike upstream v2.3.0, which moved them into the entry. The user step
+    creates the entry with no data (tests/e2e/test_setup.py), and reauth
+    empties it.
+    """
+    phrase = "never in the config entry"
+    assert any(phrase in sentence for sentence in _sentences())
 
 
 def test_the_entry_is_said_to_hold_no_credentials() -> None:
