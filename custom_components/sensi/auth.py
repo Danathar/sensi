@@ -291,6 +291,37 @@ def _drop_orphaned_legacy_record(
     return True
 
 
+def pending_claimants(
+    hass: HomeAssistant,
+    *,
+    excluding_entry_id: str | None = None,
+    excluding_flow_id: str | None = None,
+) -> set[str]:
+    """Return the keys of the pending records something can claim.
+
+    A config entry claims the record kept under its user_id, and so does an
+    open user flow for that account, whose entry does not exist yet. "" stands
+    for an account without a user_id. `excluding_entry_id` and
+    `excluding_flow_id` leave out an entry being removed, or the flow asking.
+    """
+    claimants = {
+        _pending_key(entry.unique_id)
+        for entry in hass.config_entries.async_entries(SENSI_DOMAIN)
+        if entry.entry_id != excluding_entry_id
+    }
+    claimants.update(
+        _pending_key(flow["context"]["unique_id"])
+        for flow in hass.config_entries.flow.async_progress_by_handler(
+            SENSI_DOMAIN,
+            include_uninitialized=True,
+            match_context={"source": SOURCE_USER},
+        )
+        # unique_id is absent until the flow has learnt which account it is for.
+        if "unique_id" in flow["context"] and flow["flow_id"] != excluding_flow_id
+    )
+    return claimants
+
+
 def _drop_unclaimable_pending(
     hass: HomeAssistant, data: dict[str, Any], removed_entry_id: str | None = None
 ) -> bool:
@@ -305,21 +336,7 @@ def _drop_unclaimable_pending(
     Home Assistant still lists at that point. Returns whether `data` changed.
     """
     pending = _records(data, STORE_PENDING)
-    claimants = {
-        _pending_key(entry.unique_id)
-        for entry in hass.config_entries.async_entries(SENSI_DOMAIN)
-        if entry.entry_id != removed_entry_id
-    }
-    claimants.update(
-        _pending_key(flow["context"]["unique_id"])
-        for flow in hass.config_entries.flow.async_progress_by_handler(
-            SENSI_DOMAIN,
-            include_uninitialized=True,
-            match_context={"source": SOURCE_USER},
-        )
-        # Absent until the flow has learnt which account it is for.
-        if "unique_id" in flow["context"]
-    )
+    claimants = pending_claimants(hass, excluding_entry_id=removed_entry_id)
     unclaimable = set(pending) - claimants
     for key in unclaimable:
         del pending[key]

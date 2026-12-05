@@ -1301,7 +1301,7 @@ class TestPerEntryStore:
     ) -> None:
         """A flow that parked tokens has no entry yet, and must not lose them."""
         await async_save_pending_config(hass, _config("account_a", "refresh_a"))
-        flow = {"context": {"source": source, **context}}
+        flow = {"flow_id": "flow_a", "context": {"source": source, **context}}
 
         def progress(handler, include_uninitialized=False, match_context=None):
             """Return the one open flow, if it matches."""

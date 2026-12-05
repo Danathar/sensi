@@ -16,6 +16,7 @@ from .auth import (
     async_save_config,
     async_save_pending_config,
     is_user_id,
+    pending_claimants,
     validate_refresh_token,
 )
 from .const import (
@@ -72,14 +73,7 @@ class SensiFlowHandler(config_entries.ConfigFlow, domain=SENSI_DOMAIN):
         tokens. So an account without a user_id can be added only while no
         other one is.
         """
-        if any(not entry.unique_id for entry in self._async_current_entries()):
-            return True
-        # A flow that has not validated yet has no unique_id in its context,
-        # and does not know which account it is for.
-        return any(
-            "unique_id" in flow["context"] and not flow["context"]["unique_id"]
-            for flow in self._async_in_progress(include_uninitialized=True)
-        )
+        return "" in pending_claimants(self.hass, excluding_flow_id=self.flow_id)
 
     def _held_by_another_entry(self, user_id: str | None, entry_id: str) -> bool:
         """Return whether an entry other than entry_id is keyed by this user_id."""

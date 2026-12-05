@@ -210,14 +210,18 @@ After the restart, the integration's page under **Settings → Devices & service
 
 This fork now stores credentials in a layout that upstream and this fork's earlier releases do not read, so what going back takes depends on the upstream version.
 
-**Upstream v2.0.0 to v2.2.4:** reverse the steps: remove this fork's download in HACS, download that version of upstream's, restart. The config entry and entities carry over. Home Assistant asks you to reauthenticate; enter a new refresh token once.
+**Upstream v2.0.0 to v2.2.4, or an earlier release of this fork:** these keep one set of credentials for the whole integration. If you have added more than one Sensi account, first remove all but one under **Settings → Devices & services**, while this release is still installed. The entities of the removed accounts stop working.
+
+For upstream v2.0.0 to v2.2.4, then reverse the steps: remove this fork's download in HACS, download that version of upstream's, restart. The remaining config entry and its entities carry over. Home Assistant asks you to reauthenticate; enter a new refresh token once.
+
+For an earlier release of this fork, download that release in HACS and restart, then reauthenticate once with a new refresh token.
 
 **Upstream v2.3.0:** reversing the steps is not enough. v2.3.0 cannot sign in while this fork's `.storage/sensi` is there, and reauthenticating does not help. Set the integration up again:
 
-1. Remove the integration from **Settings → Devices & services**.
+1. Remove the integration from **Settings → Devices & services**. If you have more than one Sensi account, remove every one of them.
 2. In HACS, remove this fork's download and download upstream's.
 3. Stop Home Assistant and delete `<config directory>/.storage/sensi`.
-4. Start Home Assistant and add the integration again with a new refresh token.
+4. Start Home Assistant and add the integration again with a new refresh token, once for each account.
 
 ### HACS default listing
 
