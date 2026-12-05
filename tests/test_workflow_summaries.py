@@ -238,7 +238,7 @@ _TABLE_ROW = re.compile(r"^\| `\.github/workflows/([\w-]+\.yml)` \| (.+?) \|$", 
 # cannot outlive the reason it gives.
 _NOT_IN_TABLE = {
     "release.yml": "publishes a release and enforces nothing",
-    "auto-issues.yml": "files an issue for a failed scheduled release; enforces nothing",
+    "auto-issues.yml": "files issues for failures nobody sees; enforces nothing",
 }
 
 
