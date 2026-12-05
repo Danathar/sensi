@@ -20,6 +20,7 @@ from custom_components.sensi.auth import (
     STORE_PENDING,
     AuthenticationError,
     SensiConnectionError,
+    _drop_orphaned_legacy_record,
     async_remove_config,
     async_save_config,
     async_save_pending_config,
@@ -1154,6 +1155,77 @@ class TestPerEntryStore:
 
         config = await get_stored_config(hass, "entry_b", mock_auth_data[KEY_USER_ID])
         assert config.refresh_token == mock_auth_data[KEY_REFRESH_TOKEN]
+
+    @pytest.mark.parametrize("remove", [True, False], ids=["remove", "save"])
+    @pytest.mark.parametrize(
+        ("unique_id", "has_record"),
+        [("account_b", False), (None, True)],
+        ids=["another-account", "has-own-record"],
+    )
+    async def test_an_old_record_no_other_entry_can_take_over_is_deleted(
+        self,
+        hass: HomeAssistant,
+        hass_storage,
+        mock_auth_data,
+        unique_id: str | None,
+        has_record: bool,
+        remove: bool,
+    ) -> None:
+        """Another registered entry keeps the old token only if it can use it.
+
+        `None` stands for the old record's own account, so that only the
+        other entry's record rules it out.
+        """
+        MockConfigEntry(
+            domain=SENSI_DOMAIN,
+            entry_id="entry_b",
+            unique_id=unique_id or mock_auth_data[KEY_USER_ID],
+        ).add_to_hass(hass)
+        entries = {"entry_b": dict(mock_auth_data)} if has_record else {}
+        _put_store(hass_storage, {**mock_auth_data, STORE_ENTRIES: entries})
+
+        if remove:
+            await async_remove_config(hass, "entry_a")
+        else:
+            await async_save_config(hass, "entry_a", _config("account_a", "refresh_a"))
+
+        stored = _stored(hass_storage)
+        assert set(stored) == {STORE_ENTRIES}
+        assert set(stored[STORE_ENTRIES]) == set(entries) | (
+            set() if remove else {"entry_a"}
+        )
+
+    async def test_the_removed_entry_cannot_keep_the_old_record(
+        self, hass: HomeAssistant, hass_storage, mock_auth_data
+    ) -> None:
+        """An entry still registered while being removed does not count."""
+        MockConfigEntry(
+            domain=SENSI_DOMAIN,
+            entry_id="entry_a",
+            unique_id=mock_auth_data[KEY_USER_ID],
+        ).add_to_hass(hass)
+        _put_store(hass_storage, dict(mock_auth_data))
+
+        await async_remove_config(hass, "entry_a")
+
+        assert _stored(hass_storage) == {STORE_ENTRIES: {}}
+
+    @pytest.mark.parametrize("kept", [True, False], ids=["kept", "deleted"])
+    async def test_removal_reports_whether_the_old_record_was_deleted(
+        self, hass: HomeAssistant, mock_auth_data, kept: bool
+    ) -> None:
+        """Removal saves the store only for a change, so the answer is exact."""
+        if kept:
+            MockConfigEntry(
+                domain=SENSI_DOMAIN,
+                entry_id="entry_b",
+                unique_id=mock_auth_data[KEY_USER_ID],
+            ).add_to_hass(hass)
+        data = dict(mock_auth_data)
+        deleted = not kept
+
+        assert _drop_orphaned_legacy_record(hass, data, "entry_a") is deleted
+        assert (KEY_REFRESH_TOKEN in data) is kept
 
     async def test_removing_an_entry_deletes_its_record(
         self, hass: HomeAssistant, hass_storage
