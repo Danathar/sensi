@@ -215,6 +215,50 @@ async def test_an_install_from_the_previous_release_keeps_working(
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_a_previous_release_record_for_another_account_asks_for_reauth(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    sensi_backend: FakeSensiBackend,
+    enable_custom_integrations: None,
+) -> None:
+    """A single record for a different account is not taken over.
+
+    Loading it would bring up the other account's thermostats under this
+    entry. Setup stops instead, Home Assistant asks the user to log in again,
+    no socket is opened, and the record on disk is left exactly as it was.
+    """
+    legacy = {
+        KEY_REFRESH_TOKEN: "other_refresh_token",
+        KEY_ACCESS_TOKEN: "other_access_token",
+        KEY_EXPIRES_AT: NOT_EXPIRED,
+        KEY_USER_ID: "other_user",
+    }
+    hass_storage[SENSI_DOMAIN] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": SENSI_DOMAIN,
+        "data": dict(legacy),
+    }
+    entry = MockConfigEntry(
+        domain=SENSI_DOMAIN, data={}, unique_id="e2e_user", minor_version=2
+    )
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    flows = hass.config_entries.flow.async_progress_by_handler(SENSI_DOMAIN)
+    assert [flow["context"]["source"] for flow in flows] == [
+        config_entries.SOURCE_REAUTH
+    ]
+    assert hass.states.get("climate.sensi_living_room") is None
+    assert sensi_backend.connections == []
+    assert hass_storage[SENSI_DOMAIN]["data"] == legacy
+
+    await sensi_backend.shutdown()
+
+
 async def test_removing_the_entry_removes_its_tokens(
     hass: HomeAssistant,
     hass_storage: dict,
