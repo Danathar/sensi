@@ -202,7 +202,15 @@ Each rests on a documented property of the permission matcher, not on a guess:
   `env -C DIR` / `--chdir=DIR` in front of git is refused as the `cd` it is
   (`_env_changes_directory`), whatever the folder, and so is `unshare -w DIR`
   / `-R DIR` / `--wd=DIR` / `--root=DIR` and any unique prefix of those long
-  options (`_unshare_changes_directory`).
+  options (`_unshare_changes_directory`). `bwrap --chdir`, `nsenter --wd` /
+  `-w` / `--wdns` / `-W`, `flatpak-spawn --directory` and any `systemd-run`
+  (whose command starts in the home folder unless told otherwise) are refused
+  the same way (`_wrapper_moves_git`), and so are the options that set, drop
+  or swap git's environment: `bwrap --setenv` / `--unsetenv` / `--clearenv`,
+  `flatpak-spawn --env` / `--unset-env` / `--clear-env` and `nsenter --env` /
+  `-e`. When the payload's `cwd` is outside the
+  checkout, git, gh, the test wrapper and ruff are refused, even after a
+  `cd` back in the same string.
 * git's own global options - `git -c diff.external=prog diff`,
   `--config-env`, `--exec-path` - which do reach git and do load a program.
   `Bash(git diff:*)` is `Bash(git diff *)`: the space is part of the rule, so
@@ -282,6 +290,14 @@ import signal
 import sys
 
 _REPO = Path(__file__).resolve().parents[2]
+
+# Whether the payload's `cwd`, the directory the Bash tool is in, lies outside
+# the checkout. The tool keeps a `cd` from an earlier call, so a command that
+# never says `cd` can still start outside any repository, where `git diff --
+# notes.txt .env` falls back to --no-index and prints both files
+# (Danathar/atomic-image-builder#949). Set once per call by `main`; read by
+# every level of `_decide`.
+_SESSION_OUTSIDE = False
 
 # The allow-listed read-only subcommands. `git commit`, `git add` and the rest
 # take none of the options below, and denying a brace or a glob inside a commit
@@ -2078,6 +2094,98 @@ def _unshare_changes_directory(segment: list[str]) -> str | None:
     return None
 
 
+# The options of each wrapper that move its command to another folder or hand
+# it settings no assignment check reads. Each is matched as a prefix, the way
+# `unshare` is, so an abbreviation is refused too.
+_WRAPPER_FOLDER_OPTIONS = {
+    "bwrap": ("--chdir", "--setenv", "--unsetenv", "--clearenv"),
+    # `--wd` is a prefix of `--wdns`, so that entry covers both.
+    "nsenter": ("--wdns", "--env"),
+    # `--env` itself is a prefix of `--env-fd`, so that entry covers both.
+    "flatpak-spawn": ("--directory", "--env-fd", "--clear-env", "--unset-env"),
+}
+# Short options that do the same: `nsenter -w/tmp` (`--wd`), `nsenter -W/tmp`
+# (`--wdns`) and `nsenter -e` (`--env`). Each letter is looked for on its own.
+_WRAPPER_FOLDER_LETTERS = {"nsenter": ("w", "W", "e")}
+
+
+def _wrapper_moves_git(segment: list[str]) -> tuple[str, str] | None:
+    """Return the wrapper and option that start git somewhere this hook cannot see.
+
+    `bwrap --chdir DIR`, `nsenter --wd=DIR` (`-wDIR`) or `--wdns=DIR` (`-WDIR`)
+    and `flatpak-spawn --directory=DIR` start their command in DIR, outside any repository, so
+    `git diff -- x .env` falls back to --no-index and prints /tmp/.env, as
+    after `cd /tmp` or `unshare -w`. `flatpak-spawn --env=NAME=VALUE` hands git
+    a setting such as GIT_EXTERNAL_DIFF that no assignment check reads, as
+    `bwrap --setenv NAME VALUE` does. `bwrap --unsetenv` and `--clearenv` and
+    `flatpak-spawn --unset-env` and `--clear-env` take away the settings git
+    is run with, `safe.bareRepository` among them, and `nsenter --env` (`-e`)
+    hands git the environment of another process.
+    `systemd-run` starts its command as a service whose folder is the home
+    folder unless `--working-directory` or `-p WorkingDirectory=` says
+    otherwise, and `--setenv` hands it settings the same way, so any
+    `systemd-run` with a git word or a command line after it is refused.
+    Only a wrapper with a git word or a command line after it is read, and
+    every word up to that is read, an option's value included, so
+    over-refusing is the cheap side
+    (Danathar/atomic-image-builder#951 and #958).
+    """
+
+    for index, word in enumerate(segment):
+        rest = segment[index + 1 :]
+        program = _wrapper_name(word)
+        if program not in _WRAPPER_FOLDER_OPTIONS and program != "systemd-run":
+            continue
+        if not (_runs_git(rest) or any(_command_strings(option) for option in rest)):
+            continue
+        if program == "systemd-run":
+            return program, "(any form)"
+        for option in rest:
+            name = option.partition("=")[0]
+            if name.startswith("--"):
+                if len(name) > 2 and any(
+                    long.startswith(name) for long in _WRAPPER_FOLDER_OPTIONS[program]
+                ):
+                    return program, option
+            elif name.startswith("-") and any(
+                letter in name for letter in _WRAPPER_FOLDER_LETTERS.get(program, ())
+            ):
+                return program, option
+            if _is_named(option, "git") or _command_strings(option):
+                break
+    return None
+
+
+def _wrapper_refusal(program: str, option: str) -> str:
+    """Return the reason `program` with `option` is refused."""
+
+    return (
+        f"Blocked: `{program} {option}` starts git in another folder or changes "
+        "its settings where no check reads them, and every path this hook checks is "
+        "resolved inside the checkout. `bwrap --chdir /tmp git diff -- x .env` "
+        "names two files that look like the repository's, while git, run "
+        "outside any repository, falls back to --no-index and prints "
+        "/tmp/.env; `flatpak-spawn --env=GIT_EXTERNAL_DIFF=prog git diff` "
+        "runs prog; `systemd-run` starts its command in the home folder. It "
+        "is the `cd` refused here, spelled as an option of the wrapper. Run "
+        "git from the checkout without it."
+    )
+
+
+def _session_outside_refusal() -> str:
+    """Return the reason a gated command is refused from outside the checkout."""
+
+    return (
+        "Blocked: the session's working directory is outside the checkout "
+        "(the Bash tool keeps a `cd` from an earlier call), and every path "
+        "this hook checks is resolved inside it. git, gh, the test wrapper, "
+        "ruff and a command line handed to another program are refused there. "
+        "A `cd` back in the same string does not lift this. Run `cd "
+        f"{shlex.quote(str(_REPO))}` in a call of its own, then run the "
+        "command in the next call."
+    )
+
+
 def _chdir_refusal(chdir: str, program: str = "env") -> str:
     """Return the reason `program` with the folder option `chdir` is refused."""
 
@@ -2657,8 +2765,26 @@ def _runs_gated_git(words: list[str]) -> bool:
     return any(later in _GATED_SUBCOMMANDS for later in words[first + 1 :])
 
 
+def _is_outside_checkout(cwd: object) -> bool:
+    """Whether the payload's `cwd` names a directory outside the checkout.
+
+    A payload with no usable `cwd` says nothing, and the hook then judges from
+    the directory it was started in, as before. A `cwd` that cannot be
+    resolved counts as outside.
+    """
+
+    if not isinstance(cwd, str) or not cwd:
+        return False
+    try:
+        return not Path(cwd).resolve().is_relative_to(_REPO)
+    except (ValueError, OSError, RuntimeError):
+        return True
+
+
 def main() -> int:
     """Block the call when the command is a gated git with a refused argument."""
+
+    global _SESSION_OUTSIDE
 
     try:
         payload = json.load(sys.stdin)
@@ -2672,6 +2798,7 @@ def main() -> int:
     if not isinstance(command, str):
         return 0
 
+    _SESSION_OUTSIDE = _is_outside_checkout(payload.get("cwd"))
     if not hasattr(signal, "setitimer"):
         return _decide(command, 0, [0])
     signal.signal(signal.SIGALRM, _over_budget)
@@ -2801,7 +2928,13 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     moved = False
     # Where the cds so far leave the shell, or None once one may have left the
     # checkout (`_directory_after`). Nothing brings it back.
-    here: Path | None = Path.cwd() if Path.cwd().is_relative_to(_REPO) else _REPO
+    here: Path | None = (
+        None
+        if _SESSION_OUTSIDE
+        else Path.cwd()
+        if Path.cwd().is_relative_to(_REPO)
+        else _REPO
+    )
     cdpath = "CDPATH" in command or "CDPATH" in os.environ
     # Whether a command that may have made a link ran earlier in the string
     # (`_ran_another_command`): a `cd` after it cannot be followed on disk.
@@ -2939,6 +3072,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             or _gated_prefix(segment)
             or any(_command_strings(word) for word in segment)
         ):
+            if _SESSION_OUTSIDE:
+                print(_session_outside_refusal(), file=sys.stderr)
+                return 2
             print(
                 "Blocked: a `cd`, `pushd` or `popd` earlier in this string may "
                 "leave the checkout, and every path this hook checks is "
@@ -2973,6 +3109,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             chdir = _unshare_changes_directory(segment)
             if chdir is not None:
                 print(_chdir_refusal(chdir, "unshare"), file=sys.stderr)
+                return 2
+            moved_by = _wrapper_moves_git(segment)
+            if moved_by is not None:
+                print(_wrapper_refusal(*moved_by), file=sys.stderr)
                 return 2
             prefix = _gated_prefix(segment)
             if prefix and (
@@ -3163,6 +3303,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         chdir = _unshare_changes_directory(segment)
         if chdir is not None:
             print(_chdir_refusal(chdir, "unshare"), file=sys.stderr)
+            return 2
+        moved_by = _wrapper_moves_git(segment)
+        if moved_by is not None:
+            print(_wrapper_refusal(*moved_by), file=sys.stderr)
             return 2
         start_point = _checkout_moves_the_tree(_command_words(segment)[0])
         if start_point is not None:
