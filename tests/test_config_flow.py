@@ -1224,6 +1224,18 @@ class TestAccountsWithoutAUserId:
         user_id=None,
     )
 
+    def test_unnamed_account_is_not_held_by_another_entry(
+        self, hass: HomeAssistant
+    ) -> None:
+        """An absent account ID cannot identify a different entry."""
+        MockConfigEntry(
+            domain=SENSI_DOMAIN, entry_id="entry_b", unique_id=""
+        ).add_to_hass(hass)
+        handler = SensiFlowHandler()
+        handler.hass = hass
+        assert handler._held_by_another_entry("", "entry_a") is False
+        assert handler._held_by_another_entry(None, "entry_a") is False
+
     async def _add(
         self,
         hass: HomeAssistant,
