@@ -191,7 +191,19 @@ supply-chain concern.
   command line that names git (`env -C /tmp sh -c 'git diff -- x .env'`).
   `unshare -w DIR`, `-R DIR`, `--wd=DIR`, `--root=DIR` and any unique prefix
   of those long options (`--r=DIR` is `--root=DIR`) are refused the same
-  way. A shell keyword in front of a command (`if`,
+  way, and so are `bwrap --chdir`, `nsenter --wd` / `-w` / `--wdns` / `-W`, `flatpak-spawn
+  --directory` and any `systemd-run` (its command starts in the home folder
+  unless told otherwise) in front of git. The same goes for the wrapper
+  options that set git's settings (`bwrap --setenv`, `flatpak-spawn --env`),
+  take them away, `safe.bareRepository=explicit` included (`bwrap --unsetenv`
+  / `--clearenv`, `flatpak-spawn --unset-env` / `--clear-env`), or swap in
+  another process's environment (`nsenter --env` / `-e`).
+  The Bash tool keeps a
+  `cd` from an earlier call and reports it as the payload's `cwd`: whenever
+  that directory is outside the checkout, git, gh, the test wrapper, ruff and
+  a command line handed to another program are refused, even after a `cd`
+  back in the same string. A `cd` into the checkout in a call of its own
+  lifts it. A shell keyword in front of a command (`if`,
   `then`, `else`, `do`, `while`, `!`, `{`) is not its name: in `if true; then
   HOME=planted; git diff; fi` the hook reads the assignment, the `unset` or
   the `cd` after the keyword as it would without one. The same holds for
