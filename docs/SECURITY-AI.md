@@ -127,8 +127,6 @@ supply-chain concern.
   is one shaped like a brace expansion (a `{`, then a `,` or `..`, then a
   `}`) or a process substitution (`<(`/`>(`). This is a blanket catch-all on
   top of the specific option refusals above, not a replacement for them.
-  The command inside a quoted or assigned backtick substitution is also read
-  on its own, and the call is refused when that command is.
   The rest of what the hook refuses is the shared refusal corpus
   (the gate-refusal-corpus fixture under the tests directory), which every
   repository of the fleet runs its own gate against. The gate-refusal docs
@@ -194,8 +192,13 @@ supply-chain concern.
   `unshare -w DIR`, `-R DIR`, `--wd=DIR`, `--root=DIR` and any unique prefix
   of those long options (`--r=DIR` is `--root=DIR`) are refused the same
   way, and so are `bwrap --chdir`, `nsenter --wd` / `-w` / `--wdns` / `-W`, `flatpak-spawn
-  --directory` / `--env` and any `systemd-run` (its command starts in the
-  home folder unless told otherwise) in front of git. The Bash tool keeps a
+  --directory` and any `systemd-run` (its command starts in the home folder
+  unless told otherwise) in front of git. The same goes for the wrapper
+  options that set git's settings (`bwrap --setenv`, `flatpak-spawn --env`),
+  take them away, `safe.bareRepository=explicit` included (`bwrap --unsetenv`
+  / `--clearenv`, `flatpak-spawn --unset-env` / `--clear-env`), or swap in
+  another process's environment (`nsenter --env` / `-e`).
+  The Bash tool keeps a
   `cd` from an earlier call and reports it as the payload's `cwd`: whenever
   that directory is outside the checkout, git, gh, the test wrapper, ruff and
   a command line handed to another program are refused, even after a `cd`

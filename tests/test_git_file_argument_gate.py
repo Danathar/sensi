@@ -1718,6 +1718,17 @@ def test_unshare_without_a_folder_option_is_left_alone(command: str) -> None:
         # `env` and the check for a word ending in a wrapper's name refuses it
         # first (`test_a_wrapper_option_written_out_is_still_refused`).
         ("flatpak-spawn --host --clear git log -p", "flatpak-spawn"),
+        # The same holds for the other long environment options, so each is
+        # tested through an abbreviation or an attached value.
+        ("bwrap --dev-bind / / --sete GIT_EXTERNAL_DIFF /tmp/x git diff", "bwrap"),
+        ("bwrap --dev-bind / / --unsete GIT_CONFIG_COUNT git log -p", "bwrap"),
+        ("bwrap --dev-bind / / --cleare git log -p", "bwrap"),
+        (
+            "flatpak-spawn --host --unset-env=GIT_CONFIG_COUNT git log -p",
+            "flatpak-spawn",
+        ),
+        ("nsenter -t 1 -m --en git log -p", "nsenter"),
+        ("nsenter -t 1 -m -e git log -p", "nsenter"),
     ],
 )
 def test_a_wrapper_that_moves_git_or_changes_its_settings_is_refused(
@@ -1873,11 +1884,22 @@ def test_the_session_directory_check_reads_only_a_named_directory(
     assert gate._is_outside_checkout(None) is False
 
 
-def test_a_wrapper_option_written_out_is_still_refused() -> None:
-    """`flatpak-spawn --clear-env` runs git without its settings either way."""
+@pytest.mark.parametrize(
+    "command",
+    [
+        "flatpak-spawn --host --clear-env git log -p",
+        "flatpak-spawn --host --unset-env GIT_CONFIG_COUNT git log -p",
+        "bwrap --dev-bind / / --setenv GIT_EXTERNAL_DIFF /tmp/x git diff HEAD~1 HEAD",
+        "bwrap --dev-bind / / --unsetenv GIT_CONFIG_COUNT git log -p",
+        "bwrap --dev-bind / / --clearenv git log -p",
+        "nsenter -t 1 -m --env git log -p",
+    ],
+)
+def test_a_wrapper_option_written_out_is_still_refused(command: str) -> None:
+    """Each changes the settings git runs with, and is refused written out."""
 
-    completed = _run(_payload("flatpak-spawn --host --clear-env git log -p"))
-    assert completed.returncode == 2, completed.stderr
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
 
 
 @pytest.mark.parametrize(

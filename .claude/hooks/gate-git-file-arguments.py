@@ -203,9 +203,12 @@ Each rests on a documented property of the permission matcher, not on a guess:
   (`_env_changes_directory`), whatever the folder, and so is `unshare -w DIR`
   / `-R DIR` / `--wd=DIR` / `--root=DIR` and any unique prefix of those long
   options (`_unshare_changes_directory`). `bwrap --chdir`, `nsenter --wd` /
-  `-w` / `--wdns` / `-W`, `flatpak-spawn --directory` / `--env` and any `systemd-run` (whose
-  command starts in the home folder unless told otherwise) are refused the
-  same way (`_wrapper_moves_git`). When the payload's `cwd` is outside the
+  `-w` / `--wdns` / `-W`, `flatpak-spawn --directory` and any `systemd-run`
+  (whose command starts in the home folder unless told otherwise) are refused
+  the same way (`_wrapper_moves_git`), and so are the options that set, drop
+  or swap git's environment: `bwrap --setenv` / `--unsetenv` / `--clearenv`,
+  `flatpak-spawn --env` / `--unset-env` / `--clear-env` and `nsenter --env` /
+  `-e`. When the payload's `cwd` is outside the
   checkout, git, gh, the test wrapper and ruff are refused, even after a
   `cd` back in the same string.
 * git's own global options - `git -c diff.external=prog diff`,
@@ -2095,15 +2098,15 @@ def _unshare_changes_directory(segment: list[str]) -> str | None:
 # it settings no assignment check reads. Each is matched as a prefix, the way
 # `unshare` is, so an abbreviation is refused too.
 _WRAPPER_FOLDER_OPTIONS = {
-    "bwrap": ("--chdir",),
+    "bwrap": ("--chdir", "--setenv", "--unsetenv", "--clearenv"),
     # `--wd` is a prefix of `--wdns`, so that entry covers both.
-    "nsenter": ("--wdns",),
+    "nsenter": ("--wdns", "--env"),
     # `--env` itself is a prefix of `--env-fd`, so that entry covers both.
-    "flatpak-spawn": ("--directory", "--env-fd", "--clear-env"),
+    "flatpak-spawn": ("--directory", "--env-fd", "--clear-env", "--unset-env"),
 }
-# Short options that carry the folder: `nsenter -w/tmp` (`--wd`) and
-# `nsenter -W/tmp` (`--wdns`). Each letter is looked for on its own.
-_WRAPPER_FOLDER_LETTERS = {"nsenter": ("w", "W")}
+# Short options that do the same: `nsenter -w/tmp` (`--wd`), `nsenter -W/tmp`
+# (`--wdns`) and `nsenter -e` (`--env`). Each letter is looked for on its own.
+_WRAPPER_FOLDER_LETTERS = {"nsenter": ("w", "W", "e")}
 
 
 def _wrapper_moves_git(segment: list[str]) -> tuple[str, str] | None:
@@ -2113,7 +2116,11 @@ def _wrapper_moves_git(segment: list[str]) -> tuple[str, str] | None:
     and `flatpak-spawn --directory=DIR` start their command in DIR, outside any repository, so
     `git diff -- x .env` falls back to --no-index and prints /tmp/.env, as
     after `cd /tmp` or `unshare -w`. `flatpak-spawn --env=NAME=VALUE` hands git
-    a setting such as GIT_EXTERNAL_DIFF that no assignment check reads.
+    a setting such as GIT_EXTERNAL_DIFF that no assignment check reads, as
+    `bwrap --setenv NAME VALUE` does. `bwrap --unsetenv` and `--clearenv` and
+    `flatpak-spawn --unset-env` and `--clear-env` take away the settings git
+    is run with, `safe.bareRepository` among them, and `nsenter --env` (`-e`)
+    hands git the environment of another process.
     `systemd-run` starts its command as a service whose folder is the home
     folder unless `--working-directory` or `-p WorkingDirectory=` says
     otherwise, and `--setenv` hands it settings the same way, so any
@@ -2153,8 +2160,8 @@ def _wrapper_refusal(program: str, option: str) -> str:
     """Return the reason `program` with `option` is refused."""
 
     return (
-        f"Blocked: `{program} {option}` starts git in another folder or hands "
-        "it settings no check reads, and every path this hook checks is "
+        f"Blocked: `{program} {option}` starts git in another folder or changes "
+        "its settings where no check reads them, and every path this hook checks is "
         "resolved inside the checkout. `bwrap --chdir /tmp git diff -- x .env` "
         "names two files that look like the repository's, while git, run "
         "outside any repository, falls back to --no-index and prints "
