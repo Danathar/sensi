@@ -32,7 +32,7 @@ from custom_components.sensi.const import (
 )
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.const import STATE_OFF, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -573,6 +573,132 @@ async def test_a_failed_setup_hands_the_claim_back(
     await hass.async_block_till_done()
 
     _assert_provides_the_thermostat(hass, entry_b)
+
+    for entry in (entry_a, entry_b):
+        await hass.config_entries.async_unload(entry.entry_id)
+    await _shutdown(shared_backends)
+
+
+async def _turn_fan_support_off(hass: HomeAssistant) -> None:
+    """Tell Home Assistant the shared thermostat has no fan."""
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": _fan_switch(hass)}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+def _fan_switch(hass: HomeAssistant) -> str:
+    """Return the entity_id of the shared thermostat's Fan switch."""
+    return er.async_get(hass).async_get_entity_id(
+        "switch", SENSI_DOMAIN, f"{ICD_A}_fan_support"
+    )
+
+
+@pytest.mark.parametrize("added_before_the_choice", [True, False])
+@pytest.mark.parametrize("takeover", ["removed", "disabled"])
+async def test_the_fan_setting_survives_a_takeover(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+    added_before_the_choice: bool,
+    takeover: str,
+) -> None:
+    """The account that takes the thermostat over keeps the Fan switch off."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    entry_a, entry_b = _add_entries(hass, hass_storage, add_b=False)
+    assert await hass.config_entries.async_setup(entry_a.entry_id)
+    await hass.async_block_till_done()
+
+    if not added_before_the_choice:
+        await _turn_fan_support_off(hass)
+    entry_b.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry_b.entry_id)
+    await hass.async_block_till_done()
+    if added_before_the_choice:
+        await _turn_fan_support_off(hass)
+
+    if takeover == "removed":
+        await hass.config_entries.async_remove(entry_a.entry_id)
+    else:
+        await hass.config_entries.async_set_disabled_by(
+            entry_a.entry_id, ConfigEntryDisabler.USER
+        )
+    await hass.async_block_till_done()
+    await _reload(hass, entry_b)
+
+    _assert_provides_the_thermostat(hass, entry_b)
+    assert hass.states.get(_fan_switch(hass)).state == STATE_OFF
+
+    await hass.config_entries.async_unload(entry_b.entry_id)
+    await _shutdown(shared_backends)
+
+
+async def test_an_account_added_after_the_first_was_disabled_gets_the_fan_setting(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+) -> None:
+    """An account that only ever saw the disabled entry still reads its choice."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    entry_a, entry_b = _add_entries(hass, hass_storage, add_b=False)
+    assert await hass.config_entries.async_setup(entry_a.entry_id)
+    await hass.async_block_till_done()
+    await _turn_fan_support_off(hass)
+    await hass.config_entries.async_set_disabled_by(
+        entry_a.entry_id, ConfigEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+
+    entry_b.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry_b.entry_id)
+    await hass.async_block_till_done()
+
+    _assert_provides_the_thermostat(hass, entry_b)
+    assert hass.states.get(_fan_switch(hass)).state == STATE_OFF
+
+    await hass.config_entries.async_unload(entry_b.entry_id)
+    await _shutdown(shared_backends)
+
+
+async def test_removing_and_adding_an_account_clears_its_leftover_device(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+) -> None:
+    """The step the README gives for a duplicate an earlier version left."""
+    entry_a, entry_b = await _set_up_a_then_b(hass, hass_storage)
+    device_registry = dr.async_get(hass)
+    leftover = device_registry.async_get_or_create(
+        config_entry_id=entry_b.entry_id, identifiers={(SENSI_DOMAIN, ICD_A)}
+    )
+    er.async_get(hass).async_get_or_create(
+        "sensor", SENSI_DOMAIN, "leftover", config_entry=entry_b, device_id=leftover.id
+    )
+    await _reload(hass, entry_b)
+    assert dr.async_entries_for_config_entry(device_registry, entry_b.entry_id)
+
+    await hass.config_entries.async_remove(entry_b.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.flow.async_init(
+        SENSI_DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    with patch(
+        "custom_components.sensi.config_flow.validate_refresh_token",
+        return_value=AuthenticationConfig(**_record("b")),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONFIG_REFRESH_TOKEN: "typed_b"}
+        )
+        await hass.async_block_till_done()
+    entry_b = result["result"]
+
+    assert entry_b.state is ConfigEntryState.LOADED
+    assert dr.async_entries_for_config_entry(device_registry, entry_b.entry_id) == []
+    assert _entity_count(hass, entry_b) == 0
+    _assert_provides_the_thermostat(hass, entry_a)
 
     for entry in (entry_a, entry_b):
         await hass.config_entries.async_unload(entry.entry_id)

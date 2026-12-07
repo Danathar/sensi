@@ -18,7 +18,7 @@ from .auth import (
     is_user_id,
 )
 from .client import SensiClient
-from .const import CONFIG_REFRESH_TOKEN, LOGGER, SENSI_DOMAIN
+from .const import CONFIG_FAN_SUPPORT, CONFIG_REFRESH_TOKEN, LOGGER, SENSI_DOMAIN
 from .coordinator import SensiConfigEntry, SensiUpdateCoordinator
 from .data import AuthenticationConfig, SensiDevice
 from .utils import redact_identifier
@@ -174,6 +174,8 @@ def _claim_thermostats(
 
     Removing or disabling the entry that keeps the thermostat, or the account
     losing access to it, lets the other entry take it over on its next reload.
+    The Fan setting the user chose for it is copied to this entry, so a
+    takeover does not turn the fan controls back on.
     """
     serving: dict[str, str] = hass.data.setdefault(_SERVING, {})
     entity_registry = er.async_get(hass)
@@ -193,6 +195,12 @@ def _claim_thermostats(
             if holder_id != entry.entry_id
             else None
         )
+        # Before the holder can be removed, taking its options with it.
+        if holder is not None:
+            fan_support = holder.options.get(CONFIG_FAN_SUPPORT, {}).get(identifier)
+            if fan_support is not None:
+                _store_option(hass, entry, identifier, CONFIG_FAN_SUPPORT, fan_support)
+
         if holder is not None and _still_holds(holder, identifier):
             LOGGER.info(
                 "Sensi thermostat %s is left to config entry %s (%s), which "
@@ -358,11 +366,31 @@ def set_config_option(
     key: str,
     value: StateType,
 ) -> None:
-    """Set the value of a config option."""
+    """Set the value of a config option.
+
+    The option describes the thermostat, not the account, so every other
+    Sensi entry gets it too: any of them may be sharing the thermostat and
+    have to take it over, after this entry and its options are gone.
+    """
+
+    _store_option(hass, entry, device.identifier, key, value)
+    for other in hass.config_entries.async_entries(SENSI_DOMAIN):
+        if other.entry_id != entry.entry_id:
+            _store_option(hass, other, device.identifier, key, value)
+
+
+def _store_option(
+    hass: HomeAssistant,
+    entry: SensiConfigEntry,
+    identifier: str,
+    key: str,
+    value: StateType,
+) -> None:
+    """Write one thermostat's value of a config option to `entry`."""
 
     new_options = deepcopy({**entry.options})
     options = new_options.get(key, {})
-    options[device.identifier] = value
+    options[identifier] = value
     new_options[key] = options
 
     hass.config_entries.async_update_entry(entry, options=new_options)
