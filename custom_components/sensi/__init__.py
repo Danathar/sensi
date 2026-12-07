@@ -3,6 +3,7 @@
 from copy import deepcopy
 from typing import Final
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -166,13 +167,13 @@ def _claim_thermostats(
 
     - a loaded entry that already claimed it since Home Assistant started;
     - otherwise the entry its climate entity is registered to in the entity
-      registry, as long as that entry still exists. The registry is saved, so
-      this holds across restarts and reloads, and it is the entry that
-      already owns the entities of an install from before this check;
+      registry, as long as `_still_holds` it. The registry is saved, so this
+      holds across restarts and reloads, and it is the entry that already
+      owns the entities of an install from before this check;
     - otherwise this entry, which claims it.
 
-    Removing the entry that keeps the thermostat removes its entities from the
-    registry, so the other entry takes the thermostat over on its next reload.
+    Removing or disabling the entry that keeps the thermostat, or the account
+    losing access to it, lets the other entry take it over on its next reload.
     """
     serving: dict[str, str] = hass.data.setdefault(_SERVING, {})
     entity_registry = er.async_get(hass)
@@ -189,14 +190,13 @@ def _claim_thermostats(
 
         holder = (
             hass.config_entries.async_get_entry(holder_id)
-            if holder_id is not None and holder_id != entry.entry_id
+            if holder_id != entry.entry_id
             else None
         )
-        if holder is not None:
+        if holder is not None and _still_holds(holder, identifier):
             LOGGER.info(
-                "Sensi thermostat %s is also on the Sensi account of config "
-                "entry %s (%s), which provides its entities; this account "
-                "does not add them again",
+                "Sensi thermostat %s is left to config entry %s (%s), which "
+                "provides its entities; this account does not add them again",
                 redact_identifier(identifier),
                 holder.entry_id,
                 holder.title,
@@ -207,6 +207,21 @@ def _claim_thermostats(
         served.add(identifier)
 
     return served
+
+
+def _still_holds(holder: SensiConfigEntry, identifier: str) -> bool:
+    """Return whether another entry still keeps a thermostat from this one.
+
+    A disabled entry does not. Nor does a loaded one whose account no longer
+    reports the thermostat: the owner stopped sharing it, and the registry
+    rows are only left over. An entry that is enabled but not loaded keeps it,
+    because what its account reports is not known.
+    """
+    if holder.disabled_by is not None:
+        return False
+    if holder.state is not ConfigEntryState.LOADED:
+        return True
+    return identifier in holder.runtime_data.client.get_reported_identifiers()
 
 
 def _release_thermostats(hass: HomeAssistant, entry: SensiConfigEntry) -> None:

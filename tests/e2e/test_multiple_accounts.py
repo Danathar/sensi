@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.sensi import SUPPORTED_PLATFORMS
 from custom_components.sensi.auth import (
     KEY_ACCESS_TOKEN,
     KEY_EXPIRES_AT,
@@ -30,7 +31,8 @@ from custom_components.sensi.const import (
     STORAGE_VERSION,
 )
 from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -260,6 +262,37 @@ def _add_entries(
     return entry_a, entry_b
 
 
+async def _set_up_a_then_b(
+    hass: HomeAssistant, hass_storage: dict
+) -> tuple[MockConfigEntry, MockConfigEntry]:
+    """Load account A, then add account B and load it."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    entry_a, entry_b = _add_entries(hass, hass_storage, add_b=False)
+    assert await hass.config_entries.async_setup(entry_a.entry_id)
+    await hass.async_block_till_done()
+    entry_b.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry_b.entry_id)
+    await hass.async_block_till_done()
+    return entry_a, entry_b
+
+
+async def _reload(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Reload `entry` and let it finish."""
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+def _assert_provides_the_thermostat(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """Check `entry` owns the shared climate entity and that it is live."""
+    entity_id = er.async_get(hass).async_get_entity_id("climate", SENSI_DOMAIN, ICD_A)
+    assert _climate_owner(hass) == entry.entry_id
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state != STATE_UNAVAILABLE
+
+
 def _climate_owner(hass: HomeAssistant) -> str | None:
     """Return the entry_id the shared thermostat's climate entity belongs to."""
     registry = er.async_get(hass)
@@ -387,4 +420,160 @@ async def test_the_other_account_takes_a_shared_thermostat_over_when_one_is_remo
     assert hass.states.get(entity_id) is not None
 
     await hass.config_entries.async_unload(entry_b.entry_id)
+    await _shutdown(shared_backends)
+
+
+async def test_the_other_account_takes_over_when_the_first_stops_reporting(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+) -> None:
+    """The owner stops sharing the thermostat with the account that had it.
+
+    That account loads with no thermostat and keeps its registry rows, which
+    must not hold the thermostat back from the other account.
+    """
+    entry_a, entry_b = await _set_up_a_then_b(hass, hass_storage)
+
+    shared_backends["bearer access_a"].devices.clear()
+    await _reload(hass, entry_a)
+    assert _climate_owner(hass) == entry_a.entry_id
+    await _reload(hass, entry_b)
+
+    _assert_provides_the_thermostat(hass, entry_b)
+
+    for entry in (entry_a, entry_b):
+        await hass.config_entries.async_unload(entry.entry_id)
+    await _shutdown(shared_backends)
+
+
+async def test_the_other_account_takes_over_when_the_first_is_disabled(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A disabled account does not hold a thermostat, and gets none back."""
+    entry_a, entry_b = await _set_up_a_then_b(hass, hass_storage)
+
+    await hass.config_entries.async_set_disabled_by(
+        entry_a.entry_id, ConfigEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+    await _reload(hass, entry_b)
+    _assert_provides_the_thermostat(hass, entry_b)
+
+    await hass.config_entries.async_set_disabled_by(entry_a.entry_id, None)
+    await hass.async_block_till_done()
+    assert entry_a.state is ConfigEntryState.LOADED
+    _assert_provides_the_thermostat(hass, entry_b)
+    assert "does not generate unique IDs" not in caplog.text
+
+    for entry in (entry_a, entry_b):
+        await hass.config_entries.async_unload(entry.entry_id)
+    await _shutdown(shared_backends)
+
+
+def _forget_climate_row(hass: HomeAssistant) -> None:
+    """Delete the climate registry row, leaving only the claim to decide."""
+    registry = er.async_get(hass)
+    registry.async_remove(registry.async_get_entity_id("climate", SENSI_DOMAIN, ICD_A))
+
+
+async def test_a_loaded_account_keeps_its_claim_over_the_registry(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+) -> None:
+    """A claim holds whatever the registry says about who has the thermostat.
+
+    Reloading the other account hands back that account's claims only.
+    """
+    entry_a, entry_b = await _set_up_a_then_b(hass, hass_storage)
+
+    registry = er.async_get(hass)
+    registry.async_update_entity(
+        registry.async_get_entity_id("climate", SENSI_DOMAIN, ICD_A),
+        config_entry_id=entry_b.entry_id,
+        device_id=None,
+    )
+    await _reload(hass, entry_b)
+
+    assert entry_b.runtime_data.get_devices() == []
+
+    for entry in (entry_a, entry_b):
+        await hass.config_entries.async_unload(entry.entry_id)
+    await _shutdown(shared_backends)
+
+
+async def test_unloading_an_account_hands_its_claim_back(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+) -> None:
+    """Once its entities are unloaded, an entry's claim no longer counts."""
+    entry_a, entry_b = await _set_up_a_then_b(hass, hass_storage)
+
+    assert await hass.config_entries.async_unload(entry_a.entry_id)
+    _forget_climate_row(hass)
+    await _reload(hass, entry_b)
+
+    _assert_provides_the_thermostat(hass, entry_b)
+
+    await hass.config_entries.async_unload(entry_b.entry_id)
+    await _shutdown(shared_backends)
+
+
+async def test_a_failed_unload_keeps_the_claim(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+) -> None:
+    """An entry whose platforms did not unload still has its entities."""
+    entry_a, entry_b = await _set_up_a_then_b(hass, hass_storage)
+
+    with patch.object(
+        hass.config_entries, "async_unload_platforms", return_value=False
+    ):
+        assert not await hass.config_entries.async_unload(entry_a.entry_id)
+    _forget_climate_row(hass)
+    await _reload(hass, entry_b)
+
+    assert _climate_owner(hass) is None
+
+    await hass.config_entries.async_unload(entry_b.entry_id)
+    # Home Assistant will not unload entry A again; stop what it left running.
+    await hass.config_entries.async_unload_platforms(entry_a, SUPPORTED_PLATFORMS)
+    await entry_a.runtime_data.client.stop()
+    await _shutdown(shared_backends)
+
+
+async def test_a_failed_setup_hands_the_claim_back(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+) -> None:
+    """An entry that claimed a thermostat and then failed does not keep it."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    entry_a, entry_b = _add_entries(hass, hass_storage, add_b=False)
+    with patch.object(
+        hass.config_entries, "async_forward_entry_setups", side_effect=OSError
+    ):
+        assert not await hass.config_entries.async_setup(entry_a.entry_id)
+        await hass.async_block_till_done()
+
+    entry_b.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry_b.entry_id)
+    await hass.async_block_till_done()
+
+    _assert_provides_the_thermostat(hass, entry_b)
+
+    for entry in (entry_a, entry_b):
+        await hass.config_entries.async_unload(entry.entry_id)
     await _shutdown(shared_backends)
