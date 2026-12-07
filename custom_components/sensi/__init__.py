@@ -1,11 +1,13 @@
 """The Sensi device component."""
 
 from copy import deepcopy
+from typing import Final
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.typing import StateType
 
 from .auth import (
@@ -16,9 +18,10 @@ from .auth import (
     is_user_id,
 )
 from .client import SensiClient
-from .const import CONFIG_REFRESH_TOKEN, LOGGER, SENSI_DOMAIN
+from .const import CONFIG_FAN_SUPPORT, CONFIG_REFRESH_TOKEN, LOGGER, SENSI_DOMAIN
 from .coordinator import SensiConfigEntry, SensiUpdateCoordinator
 from .data import AuthenticationConfig, SensiDevice
+from .utils import redact_identifier
 
 SUPPORTED_PLATFORMS = [
     Platform.BINARY_SENSOR,
@@ -32,6 +35,10 @@ SUPPORTED_PLATFORMS = [
 # back: the entry's record in the integration's store is what setup and token
 # rotation use.
 _LEGACY_ENTRY_CREDENTIALS = (CONF_USERNAME, CONF_PASSWORD, CONFIG_REFRESH_TOKEN)
+
+# hass.data key: the entry_id of the loaded entry that provides the entities
+# of each thermostat, by thermostat identifier. See _claim_thermostats.
+_SERVING: Final = f"{SENSI_DOMAIN}_serving"
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: SensiConfigEntry) -> bool:
@@ -83,7 +90,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SensiConfigEntry):
         client = SensiClient(hass, config, config_entry=entry)
         await client.wait_for_devices()
 
-        entry.runtime_data = SensiUpdateCoordinator(hass, client, entry)
+        served = _claim_thermostats(
+            hass, entry, [device.identifier for device in client.get_devices()]
+        )
+        entry.runtime_data = SensiUpdateCoordinator(hass, client, entry, served)
         await hass.config_entries.async_forward_entry_setups(entry, SUPPORTED_PLATFORMS)
         setup_succeeded = True
     except ConfigEntryAuthFailed, ConfigEntryNotReady:
@@ -106,6 +116,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: SensiConfigEntry):
         LOGGER.warning("Unexpected error setting up Sensi", exc_info=True)
         raise ConfigEntryNotReady(f"Unexpected error setting up Sensi: {err}") from err
     finally:
+        # An entry that did not load provides no entities, so it must not
+        # keep another account from providing a thermostat they share.
+        if not setup_succeeded:
+            _release_thermostats(hass, entry)
+
         # Nothing else owns the client until the coordinator is handed to
         # entry.runtime_data and the platforms are up. wait_for_devices raises
         # ConfigEntryNotReady from a state where _connect() has already
@@ -133,6 +148,96 @@ async def async_setup_entry(hass: HomeAssistant, entry: SensiConfigEntry):
 
     _remove_stale_devices(hass, entry)
     return True
+
+
+def _claim_thermostats(
+    hass: HomeAssistant, entry: SensiConfigEntry, identifiers: list[str]
+) -> set[str]:
+    """Return the thermostats this entry provides entities for, and claim them.
+
+    Sensi lets an owner share a thermostat with other Sensi users, so two
+    configured accounts can both report the same identifier. Every entity's
+    unique_id is built from that identifier alone, and changing it would
+    rename the entities of every existing install, so only one entry may
+    provide a given thermostat's entities. Any other would get "does not
+    generate unique IDs" errors and a device with most of its entities missing.
+
+    The entry that keeps a shared thermostat must not depend on which entry
+    happens to finish setting up first. It is, in order:
+
+    - a loaded entry that already claimed it since Home Assistant started;
+    - otherwise the entry its climate entity is registered to in the entity
+      registry, as long as `_still_holds` it. The registry is saved, so this
+      holds across restarts and reloads, and it is the entry that already
+      owns the entities of an install from before this check;
+    - otherwise this entry, which claims it.
+
+    Removing or disabling the entry that keeps the thermostat, or the account
+    losing access to it, lets the other entry take it over on its next reload.
+    The Fan setting the user chose for it is copied to this entry, so a
+    takeover does not turn the fan controls back on.
+    """
+    serving: dict[str, str] = hass.data.setdefault(_SERVING, {})
+    entity_registry = er.async_get(hass)
+    served: set[str] = set()
+
+    for identifier in identifiers:
+        holder_id = serving.get(identifier)
+        if holder_id is None:
+            entity_id = entity_registry.async_get_entity_id(
+                Platform.CLIMATE, SENSI_DOMAIN, identifier
+            )
+            if entity_id is not None:
+                holder_id = entity_registry.async_get(entity_id).config_entry_id
+
+        holder = (
+            hass.config_entries.async_get_entry(holder_id)
+            if holder_id != entry.entry_id
+            else None
+        )
+        # Before the holder can be removed, taking its options with it.
+        if holder is not None:
+            fan_support = holder.options.get(CONFIG_FAN_SUPPORT, {}).get(identifier)
+            if fan_support is not None:
+                _store_option(hass, entry, identifier, CONFIG_FAN_SUPPORT, fan_support)
+
+        if holder is not None and _still_holds(holder, identifier):
+            LOGGER.info(
+                "Sensi thermostat %s is left to config entry %s (%s), which "
+                "provides its entities; this account does not add them again",
+                redact_identifier(identifier),
+                holder.entry_id,
+                holder.title,
+            )
+            continue
+
+        serving[identifier] = entry.entry_id
+        served.add(identifier)
+
+    return served
+
+
+def _still_holds(holder: SensiConfigEntry, identifier: str) -> bool:
+    """Return whether another entry still keeps a thermostat from this one.
+
+    A disabled entry does not. Nor does a loaded one whose account no longer
+    reports the thermostat: the owner stopped sharing it, and the registry
+    rows are only left over. An entry that is enabled but not loaded keeps it,
+    because what its account reports is not known.
+    """
+    if holder.disabled_by is not None:
+        return False
+    if holder.state is not ConfigEntryState.LOADED:
+        return True
+    return identifier in holder.runtime_data.client.get_reported_identifiers()
+
+
+def _release_thermostats(hass: HomeAssistant, entry: SensiConfigEntry) -> None:
+    """Drop this entry's claims, once its entities are gone."""
+    serving: dict[str, str] = hass.data.get(_SERVING, {})
+    for identifier, holder_id in list(serving.items()):
+        if holder_id == entry.entry_id:
+            del serving[identifier]
 
 
 def _remove_stale_devices(hass: HomeAssistant, entry: SensiConfigEntry) -> None:
@@ -238,6 +343,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: SensiConfigEntry) -> bo
     # client refuses to reconnect), and a failed unload leaves the entry
     # loaded with its coordinator still polling.
     coordinator = entry.runtime_data
+    if unload_ok:
+        _release_thermostats(hass, entry)
     if unload_ok and coordinator:
         await coordinator.client.stop()
     return unload_ok
@@ -259,11 +366,31 @@ def set_config_option(
     key: str,
     value: StateType,
 ) -> None:
-    """Set the value of a config option."""
+    """Set the value of a config option.
+
+    The option describes the thermostat, not the account, so every other
+    Sensi entry gets it too: any of them may be sharing the thermostat and
+    have to take it over, after this entry and its options are gone.
+    """
+
+    _store_option(hass, entry, device.identifier, key, value)
+    for other in hass.config_entries.async_entries(SENSI_DOMAIN):
+        if other.entry_id != entry.entry_id:
+            _store_option(hass, other, device.identifier, key, value)
+
+
+def _store_option(
+    hass: HomeAssistant,
+    entry: SensiConfigEntry,
+    identifier: str,
+    key: str,
+    value: StateType,
+) -> None:
+    """Write one thermostat's value of a config option to `entry`."""
 
     new_options = deepcopy({**entry.options})
     options = new_options.get(key, {})
-    options[device.identifier] = value
+    options[identifier] = value
     new_options[key] = options
 
     hass.config_entries.async_update_entry(entry, options=new_options)

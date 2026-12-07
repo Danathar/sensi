@@ -387,3 +387,9 @@ line: 505
 original: elif legacy is not None:
 mutant: elif True:
 reason: equivalent; when legacy is None, record is already None, so assigning legacy to it changes nothing
+
+file: custom_components/sensi/__init__.py
+line: 221
+original: return False
+mutant: return None
+reason: equivalent - the only caller tests the result for truth, and None is as false as False

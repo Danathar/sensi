@@ -81,6 +81,10 @@ You should end up with one device per thermostat and its related entities.
 
 More than one Sensi account can be set up. To add another, use **Add Integration** again, pick **Sensi**, and paste a refresh token for that account. Each account gets its own config entry and its own devices, and adding an account that is already set up is refused. Each account's tokens are kept in its own record in Home Assistant's store for this integration (`.storage/sensi`), and never in the config entry. The config entry itself holds no credentials. Older versions kept a copy of the refresh token in it, and upstream v1.0 to v1.2 kept your Sensi login and password there; both are removed the first time this version starts.
 
+A thermostat shared between two of the accounts you set up (shared with another Sensi user in the Sensi app) appears once, under the account that had it first. The other account leaves it out and logs at INFO level which config entry provides it. This stays the same across restarts and reloads. The thermostat's **Fan** switch setting goes with it when the other account takes over. If you remove or disable the account that has the thermostat, the other account takes it over the next time it is reloaded (or Home Assistant restarts). The same happens if that account loses access to the thermostat: reload it first, then reload the other one. An account that is enabled but fails to set up (an expired token, for example) still keeps the thermostat, so fix, disable or remove it.
+
+If you added the second account with an earlier version, it may still list its own copy of the shared thermostat, with unavailable entities. Home Assistant does not offer to delete that device on its own. To clear it, remove that second account's config entry and add the account again with a refresh token. Removing the entry also removes the devices of any other thermostats that only that account provides, until you add it back, so check the names, areas and automations that use them afterwards.
+
 ## What you get
 
 Data refreshes every 30 seconds.
