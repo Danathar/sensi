@@ -27,10 +27,17 @@ class SensiUpdateCoordinator(DataUpdateCoordinator):
         hass: HomeAssistant,
         client: SensiClient,
         config_entry: SensiConfigEntry,
+        served: set[str] | None = None,
     ) -> None:
-        """Initialize Sensi coordinator."""
+        """Initialize Sensi coordinator.
+
+        `served` is the identifiers of the thermostats this entry provides
+        entities for. A thermostat another account's entry already provides
+        is left out; None means every thermostat the client reports.
+        """
 
         self._consecutive_failed_count = 0
+        self._served = served
 
         async def async_update_devices() -> None:
             """Update device data."""
@@ -74,8 +81,11 @@ class SensiUpdateCoordinator(DataUpdateCoordinator):
         self.client = client
 
     def get_devices(self) -> list[SensiDevice]:
-        """Sensi devices."""
-        return self.client.get_devices()
+        """Sensi devices this entry provides entities for."""
+        devices = self.client.get_devices()
+        if self._served is None:
+            return devices
+        return [device for device in devices if device.identifier in self._served]
 
     @property
     def consecutive_connection_failures(self) -> int:
