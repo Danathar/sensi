@@ -29,11 +29,11 @@ runs the tests that load the file. An edit every test still passes with fails
 the job unless `tests/mutation-equivalents.txt` lists it with a reviewer's
 reason. It is advisory until that list has been seeded from its first runs.
 
-Because it is advisory, it can finish after its pull request has merged. If it
-fails or is cancelled then, `.github/workflows/auto-issues.yml` opens a
-tracking issue, and comments on that issue for each later one. A result that
-arrives before the merge is on the pull request and opens nothing, even if the
-pull request is merged afterwards.
+Because it is advisory, a pull request can merge before it has a result, or
+with a failed one. If it fails or is cancelled on a pull request that has
+merged, `.github/workflows/auto-issues.yml` opens a tracking issue, and
+comments on that issue for each later one, whether the result or the merge came
+first. A result on a pull request that is still open opens nothing.
 
 ## Coverage
 
