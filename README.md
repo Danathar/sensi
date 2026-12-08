@@ -238,7 +238,7 @@ If that changes — upstream is archived, or a listing is submitted — this sec
 
 ## Security
 
-Older builds wrote the full refresh token to the log when debug logging was enabled for this integration. If you have run one of those with debug logging on, **treat those logs as containing a live credential** — refresh tokens are long-lived and some do not expire for years. Rotate by changing your Sensi password and obtaining a new refresh token. Current builds log only a short fingerprint.
+Older builds wrote the full refresh token to the log when debug logging was enabled for this integration. If you have run one of those with debug logging on, **treat those logs as containing a live credential** — refresh tokens are long-lived and some do not expire for years. Rotate by changing your Sensi password and obtaining a new refresh token. Some later builds logged only its last four characters. Current builds log no part of the token, only whether one was there.
 
 Found a vulnerability? Please do not open a public issue for it. Use [private vulnerability reporting](https://github.com/Danathar/sensi/security/advisories/new) instead. [docs/SECURITY-AI.md](docs/SECURITY-AI.md) covers the extra surface that agent-assisted maintenance adds — prompt injection through the payloads this integration parses, and what agents are and are not allowed to touch.
 
