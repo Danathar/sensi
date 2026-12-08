@@ -393,3 +393,9 @@ line: 221
 original: return False
 mutant: return None
 reason: equivalent - the only caller tests the result for truth, and None is as false as False
+
+file: custom_components/sensi/__init__.py
+line: 378
+original: if other.entry_id != entry.entry_id:
+mutant: if True:
+reason: equivalent - the line above already wrote this value to entry, and Home Assistant skips an options update that changes nothing
