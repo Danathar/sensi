@@ -26,13 +26,14 @@ from custom_components.sensi.auth import (
     AuthenticationConfig,
 )
 from custom_components.sensi.const import (
+    CONFIG_FAN_SUPPORT,
     CONFIG_REFRESH_TOKEN,
     SENSI_DOMAIN,
     STORAGE_VERSION,
 )
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-from homeassistant.const import STATE_OFF, STATE_UNAVAILABLE
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -657,6 +658,28 @@ async def test_an_account_added_after_the_first_was_disabled_gets_the_fan_settin
 
     _assert_provides_the_thermostat(hass, entry_b)
     assert hass.states.get(_fan_switch(hass)).state == STATE_OFF
+
+    await hass.config_entries.async_unload(entry_b.entry_id)
+    await _shutdown(shared_backends)
+
+
+async def test_a_takeover_keeps_the_default_fan_setting_when_none_was_chosen(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    shared_backends: dict[str, FakeSensiBackend],
+    enable_custom_integrations: None,
+) -> None:
+    """No Fan choice on the first account means none is copied to the second."""
+    entry_a, entry_b = await _set_up_a_then_b(hass, hass_storage)
+    await hass.config_entries.async_set_disabled_by(
+        entry_a.entry_id, ConfigEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+    await _reload(hass, entry_b)
+
+    _assert_provides_the_thermostat(hass, entry_b)
+    assert ICD_A not in entry_b.options.get(CONFIG_FAN_SUPPORT, {})
+    assert hass.states.get(_fan_switch(hass)).state == STATE_ON
 
     await hass.config_entries.async_unload(entry_b.entry_id)
     await _shutdown(shared_backends)
