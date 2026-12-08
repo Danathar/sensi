@@ -886,6 +886,37 @@ class TestTokenPostDoesNotFollowRedirects:
         assert "302" in caplog.text
 
 
+@pytest.mark.parametrize("supplied", [True, False], ids=["supplied", "stored"])
+async def test_a_token_refresh_logs_no_part_of_any_token(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    aioclient_mock,
+    caplog: pytest.LogCaptureFixture,
+    supplied: bool,
+) -> None:
+    """A debug log gets shared, so not even the end of a token goes into it."""
+    sent, new_access, new_refresh = "sent_QJ7Z", "access_VK3X", "next_HW8Y"
+    _put_store(hass_storage, {STORE_ENTRIES: {_ENTRY_ID: {KEY_REFRESH_TOKEN: sent}}})
+    aioclient_mock.post(
+        OAUTH_URL2,
+        json={KEY_ACCESS_TOKEN: new_access, KEY_REFRESH_TOKEN: new_refresh},
+    )
+
+    with caplog.at_level("DEBUG"):
+        await refresh_access_token(hass, _ENTRY_ID, sent if supplied else None)
+
+    # Only the integration's records: the test harness's storage mock logs
+    # everything it is asked to write.
+    logged = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("custom_components.sensi")
+    )
+    assert "Getting access token using refresh_token=<redacted>" in logged
+    for token in (sent, new_access, new_refresh):
+        assert token[-4:] not in logged
+
+
 def _put_store(hass_storage: dict, data: dict) -> None:
     """Put `data` on disk as the integration's store."""
     hass_storage[SENSI_DOMAIN] = {

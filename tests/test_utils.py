@@ -152,7 +152,7 @@ class TestRedactToken:
 
         assert "eyJ" not in redacted
         assert token not in redacted
-        assert redacted == "<redacted:...tur3>"
+        assert redacted == "<redacted>"
 
     @pytest.mark.parametrize("value", [None, ""])
     def test_missing_token(self, value):
