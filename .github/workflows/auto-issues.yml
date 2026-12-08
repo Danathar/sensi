@@ -2,7 +2,7 @@ name: Auto issues
 
 # Opens an issue for a failure nobody would otherwise see: the scheduled monthly
 # Release, and the `mutation (changed lines)` job of CI on a pull request that
-# has already merged.
+# has merged.
 #
 # The Release workflow refuses to tag a commit whose manifest version is
 # already released, and it keeps refusing every month until someone bumps the
@@ -17,14 +17,20 @@ name: Auto issues
 # watching it, and a run on another branch says nothing about `master`.
 #
 # Of `CI`, only the `mutation (changed lines)` job is reported, and only for a
-# pull request already merged into the default branch when the run completes.
-# That job is advisory, so a pull request can merge before it has a result
-# (#739), and nobody reads a red check on a merged pull request. A result that
-# arrives before the merge is on the open pull request, so nothing is filed.
-# The run's `pull_requests` list is empty once the pull request has closed, so
-# the pull request is looked up from the head commit, and it must be the commit
-# that merged: a run for an older head was superseded. Both lookups read public
-# data, so the token needs no scope beyond `issues: write`.
+# pull request merged into the default branch. That job is advisory, so a pull
+# request can merge before it has a result (#739) or with a failed one, and
+# nobody reads a red check on a merged pull request. Two completions find it:
+#
+# * CI on the pull request, when the merge came first.
+# * CI on the push of the merge commit, when the result came first. It reads the
+#   newest CI run of the merged head, and only one that completed before the
+#   merge: a later one is reported by its own completion.
+#
+# A result on a pull request that is still open files nothing. A run's
+# `pull_requests` list is empty once the pull request has closed, so the pull
+# request is looked up from the commit, and the result must be for the head
+# that merged: a run for an older head was superseded. Every lookup reads
+# public data, so the token needs no scope beyond `issues: write`.
 #
 # `Nightly compliance` is deliberately not watched: its own `report` job already
 # keeps an issue for it. Every other failure is on a pull request, a push or a
@@ -59,9 +65,10 @@ permissions: {}
 
 # Each job has its own concurrency group, so two completions cannot both find no
 # issue open and file two. It is set on the job rather than the workflow so a
-# passing CI run, which skips the job, joins no group. `queue: max` keeps every
-# waiting run: the default keeps one and cancels the rest, so a failed or
-# cancelled run on an open pull request could displace a merged one's report.
+# passing pull request run, which skips the job, joins no group. `queue: max`
+# keeps every waiting run: the default keeps one and cancels the rest, so a
+# failed or cancelled run on an open pull request could displace a merged one's
+# report.
 jobs:
   track:
     name: Open or update the tracking issue
@@ -151,12 +158,13 @@ jobs:
 
   mutation:
     name: Track a mutation failure on a merged pull request
-    # A passing run has nothing to report, and CI on a push does not run the
-    # mutation job.
+    # A passing pull request run has nothing to report. A push run does not run
+    # the mutation job; whatever it concluded, it says a commit landed.
     if: >-
       github.event.workflow_run.name == 'CI' &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion != 'success'
+      (github.event.workflow_run.event == 'push' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'success'))
     concurrency:
       group: auto-issues-${{ github.event.workflow_run.name }}
       cancel-in-progress: false
@@ -173,6 +181,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -183,6 +192,34 @@ jobs:
 
           # Every response is assigned before it is read, so a failed call
           # fails the step instead of looking like "nothing to report".
+
+          # CI on a push: HEAD_SHA is the commit that landed. Swap in the head
+          # of the pull request it merged, and that head's newest CI run.
+          if [ "$EVENT" = "push" ]; then
+            pulls="$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls?per_page=100")"
+            merged="$(jq -c --arg sha "$HEAD_SHA" --arg repo "$REPO" --arg base "$DEFAULT_BRANCH" \
+              '[.[] | select(.merged_at != null and .merge_commit_sha == $sha
+                             and .base.repo.full_name == $repo and .base.ref == $base)]
+               | sort_by(.number) | first // empty' <<<"$pulls")"
+            if [ -z "$merged" ]; then
+              echo "No pull request merged as $HEAD_SHA into $DEFAULT_BRANCH; nothing to report."
+              exit 0
+            fi
+            HEAD_SHA="$(jq -r '.head.sha' <<<"$merged")"
+            merged_at="$(jq -r '.merged_at' <<<"$merged")"
+
+            runs="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100")"
+            run="$(jq -c --arg merged_at "$merged_at" \
+              '.workflow_runs | sort_by(.run_number) | last // empty
+               | select(.status == "completed" and .updated_at <= $merged_at)' <<<"$runs")"
+            if [ -z "$run" ]; then
+              echo "CI had not completed on $HEAD_SHA at the merge; nothing to report."
+              exit 0
+            fi
+            RUN_ID="$(jq -r '.id' <<<"$run")"
+            RUN_ATTEMPT="$(jq -r '.run_attempt' <<<"$run")"
+          fi
+
           jobs="$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100")"
           job="$(jq -c --arg name "$JOB_NAME" \
             '[.jobs[] | select(.name == $name)] | first // empty' <<<"$jobs")"

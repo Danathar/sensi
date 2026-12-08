@@ -7,9 +7,10 @@ request carries its check. `auto-issues.yml` is what turns that failure into an
 issue someone sees; the maintainer decided on #669 that the run keeps failing
 and this reports it, rather than the run being made to pass.
 
-The same holds for CI's advisory `mutation (changed lines)` job, which can
-finish after its pull request has merged. The maintainer decided on #739 that
-it stays advisory and that such a failure is reported here.
+The same holds for CI's advisory `mutation (changed lines)` job, whose pull
+request can merge before it finishes, or after it has already failed. The
+maintainer decided on #739 that it stays advisory and that a failure on a
+merged pull request is reported here.
 
 Two things are asserted, and both fail quietly when they drift:
 
@@ -56,6 +57,7 @@ _MUTATION_STEP = "Report a mutation failure on a merged pull request"
 _REPO = "Danathar/sensi"
 _RUN_URL = f"https://github.com/{_REPO}/actions/runs/1234567890"
 _SHA = "a" * 40
+_MERGE_SHA = "c" * 40
 _RUN_ID = "1234567890"
 _JOB_NAME = "mutation (changed lines)"
 _JOB_URL = f"{_RUN_URL}/job/987654321"
@@ -161,14 +163,15 @@ def test_it_runs_no_code_from_the_watched_run() -> None:
 
 
 def test_each_job_runs_only_for_the_runs_it_reports() -> None:
-    """The Release job takes Release runs; the other, unpassed CI pull requests."""
+    """The Release job takes Release runs; the other, CI pushes and unpassed pulls."""
     jobs = _load(_WORKFLOW)["jobs"]
 
     assert jobs[_JOB]["if"] == "github.event.workflow_run.name == 'Release'"
     assert jobs[_MUTATION_JOB]["if"] == (
         "github.event.workflow_run.name == 'CI' && "
-        "github.event.workflow_run.event == 'pull_request' && "
-        "github.event.workflow_run.conclusion != 'success'"
+        "(github.event.workflow_run.event == 'push' || "
+        "(github.event.workflow_run.event == 'pull_request' && "
+        "github.event.workflow_run.conclusion != 'success'))"
     )
 
 
@@ -200,9 +203,9 @@ def stubs_fixture(tmp_path: Path) -> Path:
     Like the real one its `issue` commands fail without `--repo` (the jobs check
     nothing out, so there is no git remote to read). It answers `issue list`
     with `$GH_ISSUES` unless `$GH_LIST_FAIL` is set, answers `api` for a run's
-    jobs with `$GH_JOBS` and for a commit's pull requests with `$GH_PULLS`
-    unless `$GH_API_FAIL` names that path's last segment, and records each
-    call's arguments and stdin.
+    jobs with `$GH_JOBS`, for a commit's pull requests with `$GH_PULLS` and for
+    a workflow's runs with `$GH_RUNS` unless `$GH_API_FAIL` names that path's
+    last segment, and records each call's arguments and stdin.
     """
 
     bin_dir = tmp_path / "bin"
@@ -448,12 +451,30 @@ def _pull(
     head_sha: str = _SHA,
     base: str = "master",
     base_repo: str = _REPO,
+    merge_sha: str = _MERGE_SHA,
 ) -> dict:
     return {
         "number": number,
         "merged_at": merged_at,
+        "merge_commit_sha": merge_sha,
         "head": {"sha": head_sha},
         "base": {"ref": base, "repo": {"full_name": base_repo}},
+    }
+
+
+def _ci_run(
+    *,
+    run_id: str = _RUN_ID,
+    number: int = 5,
+    status: str = "completed",
+    updated_at: str = "2026-11-30T14:00:00Z",
+) -> dict:
+    return {
+        "id": int(run_id),
+        "run_number": number,
+        "run_attempt": 2,
+        "status": status,
+        "updated_at": updated_at,
     }
 
 
@@ -466,8 +487,13 @@ def _run_mutation(
     issues: list[dict] | None = None,
     api_fails: str = "",
     list_fails: bool = False,
+    event: str = "pull_request",
+    runs: list[dict] | None = None,
 ) -> Result:
     """Run the mutation report for a CI run whose mutation job ended `conclusion`.
+
+    With `event="push"` the completed run is the one for the merge commit, and
+    `runs` are the CI runs of the merged head.
 
     `None` leaves the mutation job out of the run. A failed `pytest` job is
     always listed first, so reading any job but the named one shows.
@@ -480,16 +506,22 @@ def _run_mutation(
         "github.token": "gh-token",
         "github.repository": _REPO,
         "github.event.repository.default_branch": "master",
+        "github.event.workflow_run.event": event,
         "github.event.workflow_run.id": _RUN_ID,
         "github.event.workflow_run.run_attempt": "2",
         "github.event.workflow_run.head_sha": _SHA,
     }
+    if event == "push":
+        context["github.event.workflow_run.id"] = "42"
+        context["github.event.workflow_run.run_attempt"] = "1"
+        context["github.event.workflow_run.head_sha"] = _MERGE_SHA
     stubbed = {
         "GH_JOBS": json.dumps({"total_count": len(jobs), "jobs": jobs}),
         "GH_PULLS": json.dumps([_pull()] if pulls is None else pulls),
         "GH_ISSUES": json.dumps(issues or []),
         "GH_LIST_FAIL": "1" if list_fails else "",
         "GH_API_FAIL": api_fails,
+        "GH_RUNS": json.dumps({"workflow_runs": [_ci_run()] if runs is None else runs}),
     }
     step = _step(_MUTATION_JOB, _MUTATION_STEP)
     return _execute(tmp_path, stubs, step, context, stubbed)
@@ -590,6 +622,92 @@ def test_a_failed_lookup_fails_the_mutation_report(
 ) -> None:
     """A call that failed must not read as nothing to report, or none open."""
     result = _run_mutation(tmp_path, stubs, **failure)
+
+    assert result.returncode != 0
+    assert not result.starting("issue", "create")
+    assert not result.starting("issue", "comment")
+
+
+def test_a_pull_request_merged_with_a_failed_result_is_reported_at_the_push(
+    tmp_path: Path, stubs: Path
+) -> None:
+    """The result came first, so CI on the merge commit reports the merged head."""
+    result = _run_mutation(tmp_path, stubs, event="push")
+
+    assert result.returncode == 0, result.stderr
+    assert [call["args"] for call in result.starting("api")] == [
+        ["api", f"repos/{_REPO}/commits/{_MERGE_SHA}/pulls?per_page=100"],
+        [
+            "api",
+            f"repos/{_REPO}/actions/workflows/ci.yml/runs"
+            f"?event=pull_request&head_sha={_SHA}&per_page=100",
+        ],
+        ["api", f"repos/{_REPO}/actions/runs/{_RUN_ID}/attempts/2/jobs?per_page=100"],
+        ["api", f"repos/{_REPO}/commits/{_SHA}/pulls?per_page=100"],
+    ]
+    (create,) = result.starting("issue", "create")
+    assert "- Pull request: #733" in create["stdin"]
+    assert f"- Job: {_JOB_URL}" in create["stdin"]
+    assert f"- Commit: {_SHA}" in create["stdin"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"pulls": []},
+        {"pulls": [_pull(merged_at=None)]},
+        {"pulls": [_pull(merge_sha="b" * 40)]},
+        {"pulls": [_pull(base="release/2026.12.0")]},
+        {"pulls": [_pull(base_repo="someone/sensi")]},
+        {"runs": []},
+        {"runs": [_ci_run(status="in_progress")]},
+        {"runs": [_ci_run(updated_at="2026-11-30T15:27:05Z")]},
+        {"conclusion": "success"},
+    ],
+    ids=[
+        "no-pull-request",
+        "not-merged",
+        "other-merge-commit",
+        "other-branch",
+        "other-repo",
+        "no-ci-run",
+        "still-running",
+        "finished-after-the-merge",
+        "passed",
+    ],
+)
+def test_a_push_with_no_failed_result_at_its_merge_reports_nothing(
+    tmp_path: Path, stubs: Path, overrides: dict
+) -> None:
+    """A direct push, a later result or a pass is not this path's to report."""
+    result = _run_mutation(tmp_path, stubs, event="push", **overrides)
+
+    assert result.returncode == 0, result.stderr
+    assert not result.starting("issue")
+
+
+def test_the_push_report_reads_only_the_newest_run_of_the_merged_head(
+    tmp_path: Path, stubs: Path
+) -> None:
+    """A run that a newer one replaced is not read, whatever order they list in."""
+    runs = [
+        _ci_run(run_id="222", number=6),
+        _ci_run(run_id="111", number=4),
+    ]
+
+    result = _run_mutation(tmp_path, stubs, event="push", runs=runs)
+
+    assert result.returncode == 0, result.stderr
+    (jobs,) = [c for c in result.starting("api") if "/jobs" in c["args"][1]]
+    assert "/actions/runs/222/" in jobs["args"][1]
+
+
+@pytest.mark.parametrize("failing", ["pulls", "runs", "jobs"])
+def test_a_failed_lookup_fails_the_push_report(
+    tmp_path: Path, stubs: Path, failing: str
+) -> None:
+    """A call that failed must not read as nothing to report."""
+    result = _run_mutation(tmp_path, stubs, event="push", api_fails=failing)
 
     assert result.returncode != 0
     assert not result.starting("issue", "create")
