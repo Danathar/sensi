@@ -119,8 +119,9 @@ aiming at was unreachable, which is why coverage had never flagged it — an
 unreachable line and a covered line look the same from a percentage.
 
 It also found a real defect in the test approach itself:
-`SensiClient._async_disconnect` calls `sio.shutdown()`, not `sio.disconnect()`,
-inside `contextlib.suppress(Exception)`. A fake missing `shutdown()` raises
+`SensiClient._async_disconnect` tears a connected socket down with
+`sio.shutdown()`, not `sio.disconnect()`, inside
+`contextlib.suppress(Exception)`. A fake missing `shutdown()` raises
 `AttributeError`, has it swallowed, and looks exactly like a clean teardown.
 The generalisation — when stubbing something the production code calls inside a
 blanket `suppress`, a wrong method name is *silent* — is in

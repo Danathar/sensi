@@ -510,7 +510,7 @@ def _disconnect_function() -> ast.AsyncFunctionDef:
     return node
 
 
-def test_the_client_still_tears_down_with_shutdown_not_disconnect() -> None:
+def test_a_connected_socket_is_still_torn_down_with_shutdown_only() -> None:
     """The whole correction rests on which method the client calls."""
     node = _disconnect_function()
     called = {
@@ -523,10 +523,29 @@ def test_the_client_still_tears_down_with_shutdown_not_disconnect() -> None:
         "correction tells every future fake to implement a method the client "
         "has stopped using"
     )
-    assert "disconnect" not in called, (
-        "SensiClient._async_disconnect now calls disconnect(), which is the "
-        "opposite of what the correction says. Rewrite the correction in the "
-        "same change"
+
+    def disconnects(nodes: list[ast.AST]) -> set[int]:
+        return {
+            child.lineno
+            for root in nodes
+            for child in ast.walk(root)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr == "disconnect"
+        }
+
+    not_connected = [
+        statement
+        for child in ast.walk(node)
+        if isinstance(child, ast.If)
+        and isinstance(child.test, ast.Name)
+        and child.test.id == "was_connected"
+        for statement in child.orelse
+    ]
+    assert disconnects([node]) <= disconnects(not_connected), (
+        "SensiClient._async_disconnect now calls disconnect() for a connected "
+        "socket, which is the opposite of what the correction says. Rewrite the "
+        "correction in the same change"
     )
 
 
