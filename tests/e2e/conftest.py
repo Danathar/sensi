@@ -135,9 +135,10 @@ class FakeSensiSocket:
     async def shutdown(self) -> None:
         """Disconnect and abort any in-flight reconnect.
 
-        ``SensiClient._async_disconnect`` uses ``shutdown()`` rather than
-        ``disconnect()``, and swallows every exception while doing so - a fake
-        without this method would silently look like a successful teardown.
+        ``SensiClient._async_disconnect`` tears a connected socket down with
+        ``shutdown()`` rather than ``disconnect()``, and swallows every exception
+        while doing so - a fake without this method would silently look like a
+        successful teardown.
         """
         await self.disconnect()
 

@@ -8,8 +8,10 @@ the connection down saw zero disconnects, while the log clearly showed
 stub, and it is the one `python-socketio` documents most prominently. The log
 line appeared because `_async_disconnect` logs *before* it tears anything down.
 
-**Rule** — `SensiClient._async_disconnect` calls `sio.shutdown()`, not
-`sio.disconnect()`, and it does so inside `contextlib.suppress(Exception)`. A
+**Rule** — `SensiClient._async_disconnect` tears a connected socket down with
+`sio.shutdown()`, not `sio.disconnect()` (which it calls only afterwards, on a
+socket that was not connected), and it does so inside
+`contextlib.suppress(Exception)`. A
 fake missing `shutdown()` therefore raises `AttributeError`, has it swallowed,
 and looks exactly like a clean teardown. Any stand-in for `socketio.AsyncClient`
 must implement `shutdown()`. More generally: when stubbing something the

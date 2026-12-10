@@ -374,6 +374,9 @@ class SensiClient:
         `_connect` installs its replacement, and both keep feeding events into
         this instance.
 
+        It does nothing for a socket that never connected, so a socket that was
+        not connected is then closed with `disconnect()` as well.
+
         Bounded so a wedged socket.io teardown can never hang a coordinator
         update; the timeout is defense in depth.
 
@@ -419,6 +422,11 @@ class SensiClient:
         if was_connected:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(sio.wait(), DISCONNECT_TIMEOUT)
+        else:
+            # A failed connect() leaves engine.io's HTTP session open, and
+            # shutdown() skipped this socket. disconnect() closes the session.
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(sio.disconnect(), DISCONNECT_TIMEOUT)
 
     async def async_update_devices(self) -> None:
         """Update the thermostat devices.

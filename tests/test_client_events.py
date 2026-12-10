@@ -18,7 +18,9 @@ import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
+import socketio
 
 from custom_components.sensi.auth import AuthenticationError, SensiConnectionError
 from custom_components.sensi.client import (
@@ -104,6 +106,7 @@ class TestAsyncDisconnect:
         sio = MagicMock()
         sio.connected = connected
         sio.shutdown = AsyncMock()
+        sio.disconnect = AsyncMock()
         sio.wait = AsyncMock(side_effect=block_forever)
         return sio
 
@@ -120,6 +123,7 @@ class TestAsyncDisconnect:
         assert client._sio is None
         sio.shutdown.assert_awaited_once()
         sio.wait.assert_awaited_once()
+        sio.disconnect.assert_not_awaited()
 
     async def test_a_socket_that_never_connected_is_not_waited_on(
         self, client: SensiClient, monkeypatch
@@ -141,6 +145,53 @@ class TestAsyncDisconnect:
         assert client._sio is None
         sio.shutdown.assert_awaited_once()
         sio.wait.assert_not_awaited()
+
+    async def test_a_failed_connection_has_its_http_session_closed(
+        self, client: SensiClient
+    ) -> None:
+        """The session a failed connect() opened does not outlive the socket.
+
+        Uses the real library, left as a failed connect() leaves it: never
+        connected, with engine.io's HTTP session still open. shutdown() does
+        nothing in that state, so only disconnect() closes the session.
+        """
+        sio = socketio.AsyncClient(handle_sigint=False)
+        session = sio.eio.http = aiohttp.ClientSession()
+        client._sio = sio
+
+        try:
+            await client._async_disconnect()
+
+            assert session.closed
+        finally:
+            await session.close()
+
+    @pytest.mark.parametrize("failure", ["raises", "hangs"])
+    async def test_a_failing_close_neither_raises_nor_hangs(
+        self, client: SensiClient, monkeypatch, failure: str
+    ) -> None:
+        """disconnect() runs after shutdown(), bounded and with errors suppressed."""
+        monkeypatch.setattr("custom_components.sensi.client.DISCONNECT_TIMEOUT", 0.01)
+        sio = self._socket(connected=False)
+        calls: list[str] = []
+
+        async def shutdown() -> None:
+            calls.append("shutdown")
+
+        async def disconnect() -> None:
+            calls.append("disconnect")
+            if failure == "raises":
+                raise RuntimeError("boom")
+            await asyncio.Event().wait()
+
+        sio.shutdown = AsyncMock(side_effect=shutdown)
+        sio.disconnect = AsyncMock(side_effect=disconnect)
+        client._sio = sio
+
+        async with asyncio.timeout(1):
+            await client._async_disconnect()
+
+        assert calls == ["shutdown", "disconnect"]
 
     async def test_the_decision_is_made_before_shutdown_clears_the_flag(
         self, client: SensiClient, monkeypatch
