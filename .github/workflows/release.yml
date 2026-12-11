@@ -330,7 +330,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bad="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" \
+          bad="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?per_page=100" \
             --jq '[.check_runs[]
                    | select(.name | IN("release", "latest Home Assistant (advance warning)") | not)
                    | select((.conclusion // "pending") | IN("success","skipped","neutral") | not)
