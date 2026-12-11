@@ -430,11 +430,13 @@ def test_the_runbook_opens_the_same_pull_request_prepare_would() -> None:
 
 
 def test_a_blank_tag_line_is_not_a_release() -> None:
+    """An empty line from `git tag --list` is no release of the month."""
     assert next_version.latest_release(["", "2026.9.0b1"]) is None
     assert next_version.derive("2026.9", ["", ""]) == ("2026.9.0", None)
 
 
 def test_a_failed_tag_listing_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When git cannot list tags, the script stops rather than guessing `.0`."""
     failed = subprocess.CompletedProcess(["git"], 1, "", "not a git repository")
     monkeypatch.setattr(next_version, "_git", lambda *arguments: failed)
     with pytest.raises(next_version.Refused, match="git tag --list failed"):
@@ -444,6 +446,7 @@ def test_a_failed_tag_listing_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_a_manifest_write_that_does_not_stick_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A version file that reads back unchanged after the write is refused."""
     manifest = tmp_path / "manifest.json"
     manifest.write_text('{"version": "2026.8.0"}\n', encoding="utf-8")
     monkeypatch.setattr(Path, "write_text", lambda self, *arguments, **keywords: 0)
@@ -452,6 +455,7 @@ def test_a_manifest_write_that_does_not_stick_is_refused(
 
 
 def test_help_names_what_the_script_does(capsys: pytest.CaptureFixture[str]) -> None:
+    """`--help` opens with the first line of the module docstring."""
     with pytest.raises(SystemExit):
         next_version.main(["--help"])
     assert next_version.__doc__.splitlines()[0] in capsys.readouterr().out
@@ -460,5 +464,6 @@ def test_help_names_what_the_script_does(capsys: pytest.CaptureFixture[str]) -> 
 def test_main_returns_zero_when_it_prints_a_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A version printed is a success: the exit status is exactly 0."""
     monkeypatch.chdir(_repo(tmp_path, []))
     assert next_version.main(["--date=2026-09-15"]) == 0
