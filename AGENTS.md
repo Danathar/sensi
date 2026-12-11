@@ -323,12 +323,14 @@ still apply to the pull request; this section only removes the question.
   show it works, leave the issue for that run: it closes itself when the run
   passes. Do not ask the owner to run the workflow by hand or to approve the
   wait. If that run fails again, treat it as a new failure.
-- **Version bump for a scheduled release.** In a repository whose release
-  runs on a schedule, when user-facing fixes have merged since the last
-  release and CI on the default branch is green, open and merge the
-  version-bump pull request before the release run, so the release
-  publishes on its own. A major version, a breaking change, or anything
-  about licensing still goes to the owner.
+- **Version bump for a scheduled release.** When user-facing fixes have
+  merged since the last release and CI on the default branch is green, get
+  the version-bump pull request opened and merged before the monthly release
+  run, so the release publishes on its own. Here the version is picked by the
+  rule in the `prepare` run of the release workflow; until #778 lets the hive
+  open that pull request itself, ask the owner only to start `prepare`. A
+  major version, a breaking change, or anything about licensing still goes
+  to the owner.
 
 Always ask the owner first for:
 
