@@ -92,4 +92,5 @@ notes are generated from the merged pull requests, so `feat:` and `fix:` are
 what a user reads. Tooling, CI, docs and agent instructions are `ci:` /
 `docs:` / `chore:`, never `feat:`.
 
-**Do not edit `manifest.json` `version`.** The release workflow owns it.
+**Do not edit `manifest.json` `version`** except in a version-bump pull request
+under AGENTS.md "Owner's standing decisions" (Version bump for a scheduled release).

@@ -99,8 +99,9 @@ image supplies one. Ruff config belongs in `ruff.toml`, pytest config in
 
 **Do not bump `manifest.json` `version` in an unrelated pull request.** The
 version moves in a release pull request of its own, which `release.yml` opens
-when it is run with `prepare` - the release itself only tags the commit that
-lands. This fork uses CalVer (`YYYY.M.PATCH`, no `v` prefix) on its own line,
+when it is run with `prepare`, or which the hive opens with
+`scripts/next_version.py --write` (see "Owner's standing decisions") - the
+release itself only tags the commit that lands. This fork uses CalVer (`YYYY.M.PATCH`, no `v` prefix) on its own line,
 not upstream's 2.x semver - see CONTRIBUTING.md, "Releases".
 
 **`strings.json` cannot contain literal URLs.** hassfest rejects them. Pass them
