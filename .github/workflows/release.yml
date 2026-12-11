@@ -22,6 +22,10 @@ name: Release
 #
 #   * `prepare` opens the version-bump pull request and stops. Nothing is
 #     tagged or published, and the only branch it pushes is a release/* one.
+#     It picks the number with scripts/next_version.py. The hive may open the
+#     same version-bump pull request by running that script itself, under the
+#     AGENTS.md standing decision "Version bump for a scheduled release";
+#     that pull request is reviewed and merged like any other.
 #   * `release` tags the manifest's version on the checked-out commit and
 #     publishes it - monthly on a schedule, or by hand. Guarded; see
 #     "Decide whether to release" below, because most months here change only
@@ -78,8 +82,9 @@ env:
 
 jobs:
   # ------------------------------------------------------------------------
-  # Propose the next version. This is the only place the manifest changes, and
-  # it changes through a pull request like anything else.
+  # Propose the next version. The manifest version changes only in a pull
+  # request, like anything else: the one this job opens, or the same pull
+  # request the hive opens after running scripts/next_version.py --write.
   # ------------------------------------------------------------------------
   prepare:
     name: prepare
@@ -100,7 +105,9 @@ jobs:
           persist-credentials: true
 
       # Derived from the date, not from commit messages: this month's line if
-      # it has not been released yet, otherwise the next patch in it.
+      # it has not been released yet, otherwise the next patch in it. The rule
+      # lives in scripts/next_version.py, which the hive also runs to open the
+      # version-bump pull request itself (#778), so the two cannot disagree.
       - name: Decide the next version
         id: version
         env:
@@ -111,41 +118,10 @@ jobs:
           GIVEN_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          given="$GIVEN_VERSION"
-
-          if [ -n "$given" ]; then
-            # Checked before it is used for anything: as a branch name, as a
-            # commit message, or written to $GITHUB_OUTPUT, where an unchecked
-            # value carrying a newline forges outputs for later steps.
-            if ! printf '%s' "$given" | grep -qE "$CALVER_PATTERN"; then
-              echo "::error::'$given' is not CalVer YYYY.M.PATCH (e.g. 2026.9.0)," >&2
-              echo "optionally with a b1/rc1 suffix for a pre-release." >&2
-              echo "Month must not be zero-padded; no 'v' prefix." >&2
-              exit 1
-            fi
-            version="$given"
-            echo "Using the version given: $version"
-          else
-            month="$(date -u +%Y).$(date -u +%-m)"
-            # `|| true` is load-bearing: with no tags yet, git prints nothing,
-            # grep -v exits 1 on empty input, and pipefail turns that into a
-            # failed step. The no-tags case is exactly the first release.
-            latest="$(git tag --list "${month}.*" | grep -vE '(b|rc)[0-9]+$' | sort -V | tail -1 || true)"
-
-            if [ -z "$latest" ]; then
-              version="${month}.0"
-            else
-              version="${month}.$(( ${latest##*.} + 1 ))"
-            fi
-
-            echo "Derived $version (latest this month: ${latest:-none})."
-          fi
-
-          if git rev-parse "refs/tags/$version" >/dev/null 2>&1; then
-            echo "::error::Tag $version already exists." >&2
-            exit 1
-          fi
-
+          # The script checks a given version against CALVER_PATTERN and that
+          # it is not tagged yet, and prints the version alone on stdout. A
+          # refusal fails this step.
+          version="$(python3 scripts/next_version.py --version="$GIVEN_VERSION")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Bump the manifest
@@ -153,14 +129,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          manifest="custom_components/sensi/manifest.json"
-          # jq, not sed: it cannot corrupt the JSON, and it fails loudly.
-          jq --arg v "$VERSION" '.version = $v' "$manifest" > "$manifest.tmp"
-          mv "$manifest.tmp" "$manifest"
-          # The manifest path and the version reach python through the
-          # environment too, rather than being pasted into its source.
-          MANIFEST="$manifest" python3 -c "import json,os;assert json.load(open(os.environ['MANIFEST']))['version']==os.environ['VERSION']"
-          git --no-pager diff -- "$manifest"
+          # The same script sets the manifest version and reads it back.
+          python3 scripts/next_version.py --version="$VERSION" --write
+          git --no-pager diff -- custom_components/sensi/manifest.json
 
       - name: Open the pull request
         env:

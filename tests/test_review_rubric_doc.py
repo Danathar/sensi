@@ -778,21 +778,28 @@ def test_the_aux_heat_switch_is_gated_on_its_capability() -> None:
 
 
 def test_the_release_workflow_owns_the_manifest_version() -> None:
-    """Claim: "Does `manifest.json` `version` change by hand? The release workflow owns it"."""
-    assert "The release workflow owns it." in _flat(_read(_RUBRIC))
+    """Claim: "The release workflow owns it. Its rule lives in `scripts/next_version.py`".
+
+    The workflow's one write is a call to the script, which writes the
+    manifest; the hive runs the same script for the same pull request (#778).
+    """
+    rubric = _flat(_read(_RUBRIC))
+    assert "The release workflow owns it." in rubric
+    assert "Its rule lives in `scripts/next_version.py`" in rubric
     runs = [
         step.get("run", "")
         for job in yaml.safe_load(_read(_RELEASE))["jobs"].values()
         for step in job.get("steps", [])
     ]
     writes = [
-        run
-        for run in runs
-        if "custom_components/sensi/manifest.json" in run and ".version = " in run
+        run for run in runs if "scripts/next_version.py" in run and "--write" in run
     ]
     assert len(writes) == 1, (
         f"release.yml writes the manifest version in {len(writes)} steps"
     )
+    script = _read(_ROOT / "scripts" / "next_version.py")
+    assert 'MANIFEST = Path("custom_components/sensi/manifest.json")' in script
+    assert 'manifest["version"] = version' in script
 
 
 def test_the_template_sections_the_page_names_exist() -> None:

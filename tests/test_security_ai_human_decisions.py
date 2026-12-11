@@ -26,7 +26,7 @@ import re
 import pytest
 import yaml
 
-from tests._workflows import WORKFLOWS, workflow_paths
+from tests._workflows import workflow_paths
 
 _ROOT = Path(__file__).resolve().parents[1]
 _DOC = _ROOT / "docs" / "SECURITY-AI.md"
@@ -127,14 +127,17 @@ def test_editing_the_manifest_asks_first() -> None:
 def test_only_the_release_workflow_writes_the_manifest_version() -> None:
     """`version` is owned by the release workflow, and by no other one."""
     assert "`version` is owned by the release workflow" in _bullet("Editing ")
+    # The release workflow writes it through scripts/next_version.py, the
+    # script the hive also runs to open the same version-bump pull request.
     writers = [
         path.name
         for path in workflow_paths()
-        if ".version = $v" in path.read_text(encoding="utf-8")
+        if 'scripts/next_version.py --version="$VERSION" --write'
+        in path.read_text(encoding="utf-8")
     ]
     assert writers == ["release.yml"]
-    release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
-    assert f'manifest="{_MANIFEST}"' in release
+    script = (_ROOT / "scripts" / "next_version.py").read_text(encoding="utf-8")
+    assert f'MANIFEST = Path("{_MANIFEST}")' in script
 
 
 def test_the_two_requirement_lists_are_the_pair_the_sync_check_compares() -> None:
