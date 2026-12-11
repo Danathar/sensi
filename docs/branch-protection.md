@@ -93,9 +93,11 @@ bypass actor added in frustration, which is worse than where this started.
 
 What is enforced instead is the part that does work single-handed: a change
 cannot reach `master` without a pull request, and cannot merge without the six
-checks. A person still presses merge. For agent-authored work — which is most
-of it — that human merge is the approval, and it is mechanical rather than
-conventional because the alternative (pushing) is refused.
+checks. For agent-authored work, which is most of it, the approval is CI
+plus the hive's reviewer, and it is mechanical rather than conventional because
+the alternative (pushing) is refused. The owner still merges the short list in
+[risk-tiers.md](risk-tiers.md): a new permission, token scope or secret, the
+ruleset, `.github/CODEOWNERS`, signing-key use, and `LICENSE*`.
 
 **When a second reviewer exists**, two fields make it real, and they are the
 only edit needed:

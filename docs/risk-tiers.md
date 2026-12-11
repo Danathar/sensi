@@ -76,6 +76,17 @@ The default. A mistake here costs contributor time, not user trust.
 coverage threshold, or a workflow is `tier/support` but still deserves a real
 review — weakening a gate is how the other tiers stop being caught.
 
+That review is CI plus the hive's reviewer. Routine changes
+(workflows, policies and policy scripts, `.claude/settings.json`,
+`.claude/hooks/**`, `.claude/commands/**`, `AGENTS.md`, `CLAUDE.md`, coverage and
+lint configuration, and docs) merge once the required checks pass and the
+hive's reviewer has read the diff. The owner still reviews and merges exactly
+these: a change that adds a permission, token scope or secret;
+`.github/rulesets/**`; `.github/CODEOWNERS`; anything that reads, moves or uses
+a signing key; and `LICENSE*`.
+
+Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on CI and the hive's review.
+
 ## Size labels
 
 `size/XS` ≤20 lines, `size/S` ≤100, `size/M` ≤400, `size/L` ≤1000, `size/XL`
