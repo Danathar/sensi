@@ -333,10 +333,10 @@ still apply to the pull request; this section only removes the question.
   version-bump pull request opened before the monthly release run and let it
   merge like any other pull request, so the release publishes on its own. Here
   the version is picked by the rule in the `prepare` run of the release
-  workflow, `scripts/next_version.py` (#778): open the pull request with that
-  script as `docs/ai-ops-runbook.md` describes. While the script is not yet on
-  the default branch, ask the owner only to start `prepare`. A major version, a
-  breaking change, or anything about licensing still goes to the owner.
+  workflow. Once #778 moves that rule into a script the hive can run, open the
+  pull request with it as `docs/ai-ops-runbook.md` describes; until then, ask
+  the owner only to start `prepare`. A major version, a breaking change, or
+  anything about licensing still goes to the owner.
 
 Always ask the owner first for:
 
