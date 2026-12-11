@@ -399,3 +399,9 @@ line: 378
 original: if other.entry_id != entry.entry_id:
 mutant: if True:
 reason: equivalent - the line above already wrote this value to entry, and Home Assistant skips an options update that changes nothing
+
+file: scripts/next_version.py
+line: 79
+original: patch = latest.rsplit(".", 1)[-1]
+mutant: patch = latest.rsplit(".", 2)[-1]
+reason: equivalent: the last part after splitting on "." is the same whatever the split limit
