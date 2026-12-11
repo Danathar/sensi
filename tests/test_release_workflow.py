@@ -593,20 +593,41 @@ def _jq_has_in() -> bool:
 def _check_runs(tmp_path: Path, repo: Path, runs: list[dict]) -> StepResult:
     """Run the step against a check-runs listing served by a stub `gh`.
 
-    The stub answers `gh api <path> --jq <filter>` by running the step's own
-    filter through jq over `runs`, so the filter is what is under test.
+    The stub answers `gh api` by running the step's own filter through jq
+    over `runs`, so the filter is what is under test. It pages as GitHub does:
+    30 runs unless `per_page` says otherwise, and only the first page without
+    `--paginate`, which runs the filter once for each page.
     """
 
     payload = tmp_path / "check-runs.json"
-    payload.write_text(json.dumps({"check_runs": runs}), encoding="utf-8")
+    payload.write_text(json.dumps(runs), encoding="utf-8")
     bin_dir = tmp_path / "gh-bin"
     bin_dir.mkdir()
     stub = bin_dir / "gh"
     stub.write_text(
-        "#!/bin/sh\n"
-        f'[ "$1 $2 $3" = "api repos/Danathar/sensi/commits/{_SHA}/check-runs --jq" ]'
-        " || exit 2\n"
-        f'exec jq -r "$4" "{payload}"\n',
+        f"""#!/usr/bin/env python3
+import json, subprocess, sys
+
+args = sys.argv[1:]
+paginate = "--paginate" in args
+if paginate:
+    args.remove("--paginate")
+command, path, flag, jq_filter = args
+path, _, query = path.partition("?")
+if (command, path, flag) != (
+    "api", "repos/Danathar/sensi/commits/{_SHA}/check-runs", "--jq"
+):
+    sys.exit(2)
+size = int(query.removeprefix("per_page=") or 30)
+runs = json.loads(open({str(payload)!r}).read())
+pages = [runs[i : i + size] for i in range(0, len(runs), size)] or [[]]
+for page in pages if paginate else pages[:1]:
+    done = subprocess.run(
+        ["jq", "-r", jq_filter], input=json.dumps({{"check_runs": page}}), text=True
+    )
+    if done.returncode:
+        sys.exit(done.returncode)
+""",
         encoding="utf-8",
     )
     stub.chmod(0o755)
@@ -664,6 +685,26 @@ def test_any_other_failed_check_still_blocks_a_release(
     assert "ruff: failure" in result.stderr
     assert "pinned Home Assistant: queued" in result.stderr
     assert _latest_leg_name() not in result.stderr
+
+
+@pytest.mark.skipif(not _jq_has_in(), reason="needs a jq with IN, as gh's gojq has")
+def test_a_failed_check_past_the_first_page_still_blocks_a_release(
+    tmp_path: Path, repo: Path
+) -> None:
+    """Every check run on the commit counts, however many there are.
+
+    GitHub lists the newest first, so the checks of the push itself are the
+    first to leave page one once nightly runs pile up on a quiet commit.
+    """
+
+    newer = [{"name": "report", "conclusion": "success"}] * 100
+
+    result = _check_runs(
+        tmp_path, repo, [*newer, {"name": "hassfest", "conclusion": "failure"}]
+    )
+
+    assert result.returncode == 1
+    assert "hassfest: failure" in result.stderr
 
 
 # --------------------------------------------------------------------------
