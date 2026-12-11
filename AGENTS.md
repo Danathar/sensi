@@ -328,15 +328,15 @@ still apply to the pull request; this section only removes the question.
   run the workflow by hand or to approve the wait. When the run passes,
   close the issue with a link to the green run, unless the workflow already
   closed it. If the run fails again, keep working the same issue.
-- **Version bump for a scheduled release.** When user-facing fixes have
-  merged since the last release and CI on the default branch is green, get
-  the version-bump pull request opened before the monthly release run and
-  let it merge like any other pull request, so the release publishes on its
-  own. Here the version is picked by the
-  rule in the `prepare` run of the release workflow; until #778 lets the hive
-  open that pull request itself, ask the owner only to start `prepare`. A
-  major version, a breaking change, or anything about licensing still goes
-  to the owner.
+- **Version bump for a scheduled release.** When user-facing fixes have merged
+  since the last release and CI on the default branch is green, get the
+  version-bump pull request opened before the monthly release run and let it
+  merge like any other pull request, so the release publishes on its own. Here
+  the version is picked by the rule in the `prepare` run of the release
+  workflow, `scripts/next_version.py` (#778): open the pull request with that
+  script as `docs/ai-ops-runbook.md` describes. While the script is not yet on
+  the default branch, ask the owner only to start `prepare`. A major version, a
+  breaking change, or anything about licensing still goes to the owner.
 
 Always ask the owner first for:
 
