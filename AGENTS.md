@@ -310,14 +310,47 @@ still apply to the pull request; this section only removes the question.
 - **Fixing a red scheduled run.** When a scheduled or nightly run fails and
   the cause is in this repository (a script, a test, a pin, a timeout), fix
   it. File for the owner only when the fix needs something in the list below.
+- **Narrowing a check so a fix can land.** A bug fix that cannot land without
+  narrowing an existing check (a test, a policy pattern, a lint rule): changing
+  the check's own condition (a pattern, match or threshold) so it stops refusing
+  what the fix needs, without naming that input. The narrowed check must still
+  refuse everything else it refused before, a test must show it still refuses
+  the rest, and the hive's review must approve. A change that names one file,
+  path, ID, string or test case to skip is an exception, not narrowing. Say in
+  the pull request what was narrowed and why. This does not cover a check that
+  guards secrets, signing keys, permissions, the agents' own safety rules (the
+  command-refusal list, hooks, `.claude/settings.json`), or anything this file
+  or the security docs say must not be loosened or weakened (a hard rule or a
+  fail-safe in `docs/SECURITY-AI.md`). Nor does it cover turning a check off
+  or adding an exception or allow-list entry: those still go to the owner.
+- **Waiting for the next scheduled run.** When the fix for a failing
+  scheduled or nightly run has merged and only the next scheduled run can
+  show it works, leave the issue open for that run. Do not ask the owner to
+  run the workflow by hand or to approve the wait. When the run passes,
+  close the issue with a link to the green run, unless the workflow already
+  closed it. If the run fails again, keep working the same issue.
+- **Version bump for a scheduled release.** When user-facing fixes have merged
+  since the last release and CI on the default branch is green, get the
+  version-bump pull request opened before the monthly release run and let it
+  merge like any other pull request. The release then publishes on its own only
+  when the repository variable `AUTO_RELEASE_ENABLED` is `true` (a repository
+  setting, so turning it on is the owner's decision) and the month has
+  component changes; otherwise the release waits for the owner to start it.
+  Here the version is picked by the rule in the `prepare` run of the release
+  workflow. Once #778 moves that rule into a script the hive can run, open the
+  pull request with it as `docs/ai-ops-runbook.md` describes; until then, ask
+  the owner only to start `prepare`. A pre-release version, a version the
+  `prepare` rule would not pick, a breaking change, or anything about
+  licensing still goes to the owner.
 
 Always ask the owner first for:
 
 - signing keys, and anything that reads, moves or rotates a secret;
 - a new permission, token scope, secret or repository setting;
-- turning a check off, loosening it, or adding an exception or allow-list
-  entry to one;
+- turning a check off, loosening it (except "Narrowing a check so a fix can
+  land" above), or adding an exception or allow-list entry to one;
 - upstream syncs or updates that are a major release or marked breaking
   (`!`), except a major update another repository already runs (see
   "Routine updates");
-- publishing a release, and anything about licensing.
+- publishing a release outside the monthly schedule, and anything about
+  licensing.
