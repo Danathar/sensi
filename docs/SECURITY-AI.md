@@ -359,13 +359,13 @@ that holds when the agent is wrong.
 
 What remains after the removal is the same set of rules with fewer places to
 enforce them: Hive's own gating, this policy, the CI gates, the
-`protect master` ruleset, and the hive's reviewer before merge (a human for
+`protect master` ruleset, and Hive's reviewer before merge (a human for
 outreach pull requests, for the owner's short list in
-[risk-tiers.md](risk-tiers.md), and for the explicit-human-decision items
-above). "No direct push to
-`master`" is enforced mechanically by that ruleset — see **Push to `master`**
-above for what it refuses, and for `python3 scripts/check_ruleset.py`, which
-confirms GitHub is still applying it.
+[risk-tiers.md](risk-tiers.md), and for the items under **Only with an
+explicit human decision** above). "No direct push to `master`" is enforced
+mechanically by that ruleset — see **Push to `master`** above for what it
+refuses, and for `python3 scripts/check_ruleset.py`, which confirms GitHub is
+still applying it.
 
 ## If a credential is exposed
 

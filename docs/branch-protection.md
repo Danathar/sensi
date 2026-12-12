@@ -96,9 +96,7 @@ cannot reach `master` without a pull request, and cannot merge without the six
 checks. For agent-authored work, which is most of it, the approval is CI
 plus the hive's reviewer, and it is mechanical rather than conventional because
 the alternative (pushing) is refused. The owner still merges the short list in
-[risk-tiers.md](risk-tiers.md): a new permission, token scope or secret, the
-ruleset, `.github/CODEOWNERS`, signing-key use, `LICENSE*`, and any change that
-turns a check off, loosens it, or adds an exception or allow-list entry to one.
+[risk-tiers.md](risk-tiers.md).
 
 **When a second reviewer exists**, two fields make it real, and they are the
 only edit needed:

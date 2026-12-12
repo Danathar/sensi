@@ -80,16 +80,18 @@ That review is CI plus the hive's reviewer. Routine changes
 (workflows, policies and policy scripts, `.claude/settings.json`,
 `.claude/hooks/**`, `.claude/commands/**`, `AGENTS.md`, `CLAUDE.md`, coverage and
 lint configuration, and docs) merge once the required checks pass and the
-hive's reviewer has read the diff. The owner still reviews and merges exactly
-these: a change that adds a permission, token scope or secret;
+hive's reviewer has read the diff. The owner still reviews and merges these,
+in addition to everything AGENTS.md "Always ask the owner first" lists (which
+also covers rotating a secret, a repository setting, major or breaking upstream
+syncs and publishing a release): a change that adds a permission, token scope or secret;
 `.github/rulesets/**`; `.github/CODEOWNERS`; anything that reads, moves or uses
 a signing key; `LICENSE*`; and any change that turns a check off, loosens it,
-or adds an exception or allow-list entry to one (AGENTS.md "Always ask the
-owner first"). That last item covers the agent safety controls in
+or adds an exception or allow-list entry to one. That last item covers the agent safety controls in
 `.claude/settings.json`, hooks, commands and workflows: an agent does not
 relax its own constraints.
 
-Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on CI and the hive's review.
+Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on
+CI and the hive's review.
 
 ## Size labels
 
