@@ -319,8 +319,8 @@ still apply to the pull request; this section only removes the question.
   the pull request what was narrowed and why. This does not cover a check that
   guards secrets, signing keys, permissions, the agents' own safety rules (the
   command-refusal list, hooks, `.claude/settings.json`), or anything this file
-  or the security docs say must not be loosened or weakened (a hard rule, a
-  fail-safe, the image's security model). Nor does it cover turning a check off
+  or the security docs say must not be loosened or weakened (a hard rule or a
+  fail-safe in `docs/SECURITY-AI.md`). Nor does it cover turning a check off
   or adding an exception or allow-list entry: those still go to the owner.
 - **Waiting for the next scheduled run.** When the fix for a failing
   scheduled or nightly run has merged and only the next scheduled run can
@@ -331,12 +331,16 @@ still apply to the pull request; this section only removes the question.
 - **Version bump for a scheduled release.** When user-facing fixes have merged
   since the last release and CI on the default branch is green, get the
   version-bump pull request opened before the monthly release run and let it
-  merge like any other pull request, so the release publishes on its own. Here
-  the version is picked by the rule in the `prepare` run of the release
+  merge like any other pull request. The release then publishes on its own only
+  when the repository variable `AUTO_RELEASE_ENABLED` is `true` (a repository
+  setting, so turning it on is the owner's decision) and the month has
+  component changes; otherwise the release waits for the owner to start it.
+  Here the version is picked by the rule in the `prepare` run of the release
   workflow. Once #778 moves that rule into a script the hive can run, open the
   pull request with it as `docs/ai-ops-runbook.md` describes; until then, ask
-  the owner only to start `prepare`. A major version, a breaking change, or
-  anything about licensing still goes to the owner.
+  the owner only to start `prepare`. A pre-release version, a version the
+  `prepare` rule would not pick, a breaking change, or anything about
+  licensing still goes to the owner.
 
 Always ask the owner first for:
 
