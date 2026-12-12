@@ -405,3 +405,9 @@ line: 79
 original: patch = latest.rsplit(".", 1)[-1]
 mutant: patch = latest.rsplit(".", 2)[-1]
 reason: equivalent: the last part after splitting on "." is the same whatever the split limit
+
+file: scripts/next_version.py
+line: 62
+original: return "\n" not in value and re.fullmatch(CALVER_PATTERN, value) is not None
+mutant: return re.fullmatch(CALVER_PATTERN, value) is not None
+reason: equivalent - fullmatch must consume the whole value, so it already rejects any value holding a line break (a trailing one too, which `$` alone would pass); the explicit check is kept as a plain statement of that rule
