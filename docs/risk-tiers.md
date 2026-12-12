@@ -110,3 +110,20 @@ anyone reading the rules file. `scripts/classify_pr.py` rejects an over-long
 `label_description`, because GitHub's own failure is an HTTP 422 on label
 creation followed by an unrelated-looking "label not found" when the label is
 applied.
+
+## Who reviews
+
+Every tier merges on CI plus the hive's reviewer: the required checks pass, the
+hive's reviewer reads the change against the evidence its tier asks for, and
+the hive merges. The tier sets the evidence, not the reviewer. That covers
+workflows, policies and policy scripts, agent hooks and settings, `AGENTS.md`,
+`CLAUDE.md`, coverage and lint configuration, and documentation. The
+repository owner still reviews exactly these, whatever the tier: a new
+permission, token scope or secret; `.github/rulesets/**`; `.github/CODEOWNERS`;
+anything that reads, moves or uses a signing key; and `LICENSE*`.
+
+Outreach pull requests, the ones that reach people outside this repository,
+stay held for human review ([multi-agent.md](multi-agent.md)).
+
+Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on
+CI and the hive's review.
