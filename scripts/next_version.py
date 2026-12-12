@@ -53,8 +53,8 @@ class Refused(Exception):
 def is_calver(value: str) -> bool:
     """Return whether the whole value is one CalVer version, on one line.
 
-    Stricter than the release job's `printf '%s' "$v" | grep -qE`, which passes
-    a value when any one of its lines matches. A version given to `prepare` is
+    The same rule the release job applies with bash `[[ $v =~ $CALVER_PATTERN ]]`,
+    which anchors at the ends of the whole value. A version given to `prepare` is
     written to $GITHUB_OUTPUT, where a second line would become a forged
     output, so the pattern must match the value whole and a line break, a
     trailing one included, is refused (`$` alone would allow a trailing one).
