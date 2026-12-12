@@ -122,15 +122,40 @@ def test_the_pattern_accepts_exactly_the_documented_shape(
     assert next_version.is_calver(value) is valid
 
 
-def test_the_pattern_is_applied_line_by_line_as_grep_applied_it() -> None:
-    """A port of `printf '%s' "$given" | grep -qE`, which reads each line.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026.9.0\nx",
+        "x\n2026.9.0",
+        "2026.9.0\nextra=forged",
+        "2026.9.0\n",
+        "2026.9.0\r\nx",
+        "x\ny",
+    ],
+)
+def test_a_value_with_a_line_break_is_refused(value: str) -> None:
+    """A second line would become a forged $GITHUB_OUTPUT line in `prepare`.
 
-    The release job applies the pattern the same way, so this keeps the two
-    jobs alike; it is not a check that a value is a single line.
+    `grep -qE` passes a value when any one line matches; this check must not.
     """
 
-    assert next_version.is_calver("2026.9.0\nx")
-    assert not next_version.is_calver("x\ny")
+    assert not next_version.is_calver(value)
+
+
+def test_a_multi_line_version_is_refused_before_anything_is_printed(
+    tmp_path: Path,
+) -> None:
+    """The `prepare` step writes stdout to $GITHUB_OUTPUT; nothing may reach it."""
+
+    repo = _repo(tmp_path, [])
+    before = (repo / _MANIFEST).read_text(encoding="utf-8")
+
+    result = _script(repo, "--version=2026.12.9\nextra=forged", "--write")
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "is not CalVer" in result.stderr
+    assert (repo / _MANIFEST).read_text(encoding="utf-8") == before
 
 
 # --------------------------------------------------------------------------

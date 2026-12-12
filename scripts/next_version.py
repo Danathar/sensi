@@ -51,12 +51,15 @@ class Refused(Exception):
 
 
 def is_calver(value: str) -> bool:
-    """Apply the pattern the way the workflow's `grep -qE` applies it.
+    """Return whether the whole value is one CalVer version, on one line.
 
-    `printf '%s' "$value" | grep -qE "$CALVER_PATTERN"` passes when any one
-    line of the value matches, so this does the same, line by line.
+    Stricter than the release job's `printf '%s' "$v" | grep -qE`, which passes
+    a value if any one of its lines matches. A version given to `prepare` is
+    written to $GITHUB_OUTPUT, where a second line would become a forged
+    output, so the pattern must match the value whole: `fullmatch` refuses any
+    line break, a trailing one included, where `$` alone would allow it.
     """
-    return any(re.search(CALVER_PATTERN, line) for line in value.split("\n"))
+    return re.fullmatch(CALVER_PATTERN, value) is not None
 
 
 def _version_key(tag: str) -> list:
