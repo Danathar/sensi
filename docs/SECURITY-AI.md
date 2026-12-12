@@ -328,8 +328,10 @@ Autonomous maintenance on this repository goes through
 [Hive](https://github.com/hivecommons/hive) at ACMM L6, and through nothing
 else. Hive agents file issues and open pull requests; the gates in `ci.yml`,
 `coverage-gate.yml` and `validate.yml` apply to their output exactly as to
-anyone else's. Non-outreach agent pull requests auto-merge when those
-checks pass; outreach pull requests stay held for a human to review.
+anyone else's. Non-outreach agent pull requests merge when those
+checks pass and the hive's reviewer has read the diff, except the owner's
+short list in [risk-tiers.md](risk-tiers.md), which the owner reviews and
+merges; outreach pull requests stay held for a human to review.
 
 There used to be a second path. `.github/workflows/ai-fix.yml` ran Claude
 in-repository, triggered by an issue label or an `@claude` comment, in a job

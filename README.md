@@ -319,11 +319,11 @@ Maintenance here is assisted by [**Hive**](https://github.com/hivecommons/hive) 
 
 ### What that actually means
 
-Hive runs specialised agents — quality, security, CI, docs, review — continuously rather than when someone remembers to look. Each has a *policy mode* set by the ACMM level; the [ACMM levels table](https://github.com/hivecommons/hive#acmm-levels) in the Hive README describes every level. This repository's Hive runs at **L6, Autonomous**, which lets agents open pull requests and merge them once checks pass; only outreach pull requests stay held for a person:
+Hive runs specialised agents — quality, security, CI, docs, review — continuously rather than when someone remembers to look. Each has a *policy mode* set by the ACMM level; the [ACMM levels table](https://github.com/hivecommons/hive#acmm-levels) in the Hive README describes every level. This repository's Hive runs at **L6, Autonomous**, which lets agents open pull requests and merge them once checks pass and the hive's reviewer has read the diff; outreach pull requests and the owner's short list in [docs/risk-tiers.md](docs/risk-tiers.md) (permissions, rulesets, `CODEOWNERS`, signing keys, `LICENSE*`, loosened checks) stay with a person:
 
 - All agents may **file issues** and **open pull requests**.
-- Agent pull requests that are not outreach carry no level hold and **auto-merge when the required checks pass**. Outreach pull requests get a **hold label** and do not merge until a person has reviewed them.
-- A **reviewer** agent works through the open pull requests and comments on them, citing the file and line behind each point. It never approves, merges or closes anything; its comments are there to help a person decide.
+- Agent pull requests that are not outreach carry no level hold and **merge when the required checks pass and the reviewer has read the diff**, unless they touch the owner's short list, which the owner reviews and merges. Outreach pull requests get a **hold label** and do not merge until a person has reviewed them.
+- A **reviewer** agent works through the open pull requests and comments on them, citing the file and line behind each point. Its review is the approval for routine changes; it never merges or closes anything, and outreach pull requests and the owner's short list still go to a person.
 - An **architect** agent writes design proposals and structural pull requests, and a **strategist** agent coordinates the other agents' work. The telemetry and operations agents are included but paused.
 - **A human reviews outreach pull requests** before they merge. Everything else reaches `master` through the same required checks and the `protect master` ruleset as a person's change, so a failing check stops it.
 
