@@ -334,7 +334,7 @@ jobs:
 
           # Validated here: after the transfer through the environment, and
           # before the value is compared, printed, or acted on.
-          if [ -n "$given" ] && ! printf '%s' "$given" | grep -qE "$CALVER_PATTERN"; then
+          if [ -n "$given" ] && ! [[ $given =~ $CALVER_PATTERN ]]; then
             echo "::error::'$given' is not CalVer YYYY.M.PATCH (e.g. 2026.9.0)," >&2
             echo "optionally with a b1/rc1 suffix for a pre-release." >&2
             echo "Month must not be zero-padded; no 'v' prefix." >&2
@@ -344,7 +344,7 @@ jobs:
           # $GITHUB_OUTPUT is a file of key=value lines, so a value carrying a
           # newline forges outputs for every later step that reads them.
           # Nothing unchecked is written to it.
-          if ! printf '%s' "$version" | grep -qE "$CALVER_PATTERN"; then
+          if ! [[ $version =~ $CALVER_PATTERN ]]; then
             echo "::error::the manifest version '$version' is not CalVer." >&2
             exit 1
           fi
@@ -374,7 +374,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! printf '%s' "$VERSION" | grep -qE "$CALVER_PATTERN"; then
+          if ! [[ $VERSION =~ $CALVER_PATTERN ]]; then
             echo "::error::'$VERSION' is not CalVer YYYY.M.PATCH (e.g. 2026.9.0)," >&2
             echo "optionally with a b1/rc1 suffix for a pre-release." >&2
             echo "Month must not be zero-padded; no 'v' prefix." >&2

@@ -99,6 +99,27 @@ def test_the_script_holds_the_pattern_the_workflow_defines() -> None:
     assert document["env"]["CALVER_PATTERN"] == next_version.CALVER_PATTERN
 
 
+def test_the_release_job_applies_the_pattern_to_the_whole_value() -> None:
+    """`grep -qE` passes a value when any one line matches; `[[ =~ ]]` does not.
+
+    A version with a second line behind a good first one would pass `grep` and
+    then add a line to $GITHUB_OUTPUT. `[[ $v =~ $CALVER_PATTERN ]]` anchors
+    `^` and `$` at the ends of the whole value, as `is_calver()` does.
+    """
+
+    document = yaml.safe_load(_RELEASE.read_text(encoding="utf-8"))
+    checked = 0
+    for step in document["jobs"]["release"]["steps"]:
+        script = step.get("run", "")
+        if "$CALVER_PATTERN" not in script:
+            continue
+        checked += 1
+        assert 'grep -qE "$CALVER_PATTERN"' not in script, step["name"]
+        applied = re.search(r"\[\[ \$\w+ =~ \$CALVER_PATTERN \]\]", script)
+        assert applied, step["name"]
+    assert checked == 2, "the release job's version checks moved; update this test"
+
+
 @pytest.mark.parametrize(
     ("value", "valid"),
     [
