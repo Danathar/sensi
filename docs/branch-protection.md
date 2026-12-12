@@ -93,8 +93,9 @@ bypass actor added in frustration, which is worse than where this started.
 
 What is enforced instead is the part that does work single-handed: a change
 cannot reach `master` without a pull request, and cannot merge without the six
-checks. A person still presses merge. For agent-authored work — which is most
-of it — that human merge is the approval, and it is mechanical rather than
+checks. Routine changes merge on those checks plus the hive's review, not the
+owner's; the owner reviews only the short list in
+[risk-tiers.md](risk-tiers.md#who-reviews). The merge is mechanical rather than
 conventional because the alternative (pushing) is refused.
 
 **When a second reviewer exists**, two fields make it real, and they are the
