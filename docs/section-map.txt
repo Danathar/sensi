@@ -212,6 +212,8 @@
   joined: tests/test_ai_ops_runbook_doc.py
 ## A release is refused
   joined: tests/test_ai_ops_runbook_doc.py
+### A version-bump pull request without prepare
+  joined: tests/test_next_version.py
 ## `master` may no longer be protected
   joined: tests/test_ai_ops_runbook_doc.py
 ## A credential is exposed

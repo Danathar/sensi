@@ -261,7 +261,9 @@ supply-chain concern.
 - Changing an entity `unique_id`, the config flow, or the stored credential
   shape. Each breaks existing installations on upgrade.
 - Editing `manifest.json` — `version` is owned by the release workflow, and
-  `requirements` must move together with `requirements_component.txt`.
+  `requirements` must move together with `requirements_component.txt`. The
+  one standing exception is the version-bump pull request in AGENTS.md
+  "Owner's standing decisions" (Version bump for a scheduled release).
 - Adding a runtime dependency. The integration ships into other people's Home
   Assistant instances; every dependency is one they did not choose.
 - Rotating, regenerating, or "fixing" anything under `.github` that affects

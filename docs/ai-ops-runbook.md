@@ -101,7 +101,9 @@ stops before anything is tagged, so nothing has been published.
   the version-bump pull request was not merged first, as on 2026-10-01. Run
   the Release workflow with **prepare**, close and reopen the pull request it
   opens so its checks start, merge it, then dispatch the release again. The
-  step's other refusals (a number that is not CalVer, is not newer than the
+  hive may open that pull request itself instead (see
+  [A version-bump pull request without prepare](#a-version-bump-pull-request-without-prepare)).
+  The step's other refusals (a number that is not CalVer, is not newer than the
   latest tag, or disagrees with the pre-release box) mean the bump pull
   request carried the wrong number: run **prepare** again with the right one.
 - **`Decide the version`**: the manifest's version is not CalVer, or the
@@ -115,6 +117,28 @@ stops before anything is tagged, so nothing has been published.
 
 [CONTRIBUTING.md, "Releases"](../CONTRIBUTING.md#releases) has the full two-step
 procedure.
+
+### A version-bump pull request without prepare
+
+The hive may open the version-bump pull request itself, without running
+**prepare**, under the AGENTS.md standing decision "Version bump for a
+scheduled release". It picks the number with the script **prepare** runs,
+[`scripts/next_version.py`](../scripts/next_version.py), so the two cannot
+disagree: this month's `.0` if there has not been one yet, otherwise the next
+patch. From an up-to-date `master`, with the tags fetched:
+
+```bash
+git fetch --tags origin
+git switch --create release/"$(python3 scripts/next_version.py)" origin/master
+python3 scripts/next_version.py --write   # sets the manifest version, prints it
+git diff -- custom_components/sensi/manifest.json
+```
+
+Commit the manifest with `git commit -s` as `chore(release): <version>`, push
+the branch, and open the pull request with the same title. It is reviewed and
+merged like any other. If `scripts/next_version.py` refuses
+(`Tag <version> already exists`) or changes nothing, the manifest already
+carries an unreleased version: dispatch the release instead.
 
 ## `master` may no longer be protected
 

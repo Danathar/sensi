@@ -34,12 +34,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 import yaml
 
 _ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOW = _ROOT / ".github" / "workflows" / "release.yml"
+_NEXT_VERSION_SCRIPT = _ROOT / "scripts" / "next_version.py"
 
 # The month the stubbed `date` reports, so a derived version is the same in
 # September as it is in any other month.
@@ -1053,9 +1055,29 @@ def test_validation_reports_the_numbers_it_compared(repo: Path) -> None:
 _NEXT = "Decide the next version"
 
 
-def _next_version(repo: Path, fixed_date: Path, given: str = "") -> StepResult:
-    """Run the prepare job's version step with `given` as the input."""
+def _with_next_version_script(repo: Path) -> None:
+    """Give `repo` this checkout's scripts/next_version.py, which prepare runs."""
 
+    (repo / "scripts").mkdir(exist_ok=True)
+    shutil.copy2(_NEXT_VERSION_SCRIPT, repo / "scripts" / "next_version.py")
+
+
+def _next_version(repo: Path, fixed_date: Path, given: str = "") -> StepResult:
+    """Run the prepare job's version step with `given` as the input.
+
+    The step runs scripts/next_version.py, which reads today's date in Python
+    rather than from `date`, so a `python3` that adds `--date` pins the month
+    the stubbed `date` reports.
+    """
+
+    _with_next_version_script(repo)
+    stub = fixed_date / "python3"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f'exec "{sys.executable}" "$@" --date={_STUB_YEAR}-{int(_STUB_MONTH):02d}-15\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
     return _run_step(
         _NEXT,
         repo,
@@ -1179,13 +1201,11 @@ def test_shell_syntax_in_the_prepared_version_is_data_too(
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(
-    shutil.which("jq") is None, reason="the step under test shells out to jq"
-)
 def test_the_manifest_is_rewritten_to_the_proposed_version(repo: Path) -> None:
     """Rewrite only the version and leave the rest of the file intact."""
 
     _commit_manifest(repo, "2.1.6")
+    _with_next_version_script(repo)
 
     result = _run_step(
         "Bump the manifest",

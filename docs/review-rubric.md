@@ -48,6 +48,8 @@ This has happened in this repository's history. It is the one category where
   duplicate set.
 - Does the config flow change shape, or the stored credential structure?
 - Does `manifest.json` `version` change by hand? The release workflow owns it.
+  Its rule lives in `scripts/next_version.py`, which the hive may also run to
+  open the same version-bump pull request the **prepare** job opens.
 
 If any of these are intended, the PR must say so in the *Risk* section. Silence
 is the defect.

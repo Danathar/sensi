@@ -18,7 +18,8 @@ following a pointer.
   `to_float` helpers from `utils.py`. Never index a payload dict directly.
 - **Do not create `pyproject.toml`.** It is gitignored — the devcontainer image
   provides one. Ruff config lives in `ruff.toml`, pytest config in `pytest.ini`.
-- **Do not edit `manifest.json` `version`.** The release workflow owns it.
+- **Do not edit `manifest.json` `version`** except in a version-bump pull
+  request under AGENTS.md "Owner's standing decisions" (Version bump for a scheduled release).
 - **Keep `manifest.json` `requirements` and `requirements_component.txt` in
   sync.** CI fails on drift.
 - **No literal URLs in `strings.json`.** hassfest rejects them; pass them

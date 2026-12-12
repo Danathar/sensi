@@ -99,8 +99,9 @@ image supplies one. Ruff config belongs in `ruff.toml`, pytest config in
 
 **Do not bump `manifest.json` `version` in an unrelated pull request.** The
 version moves in a release pull request of its own, which `release.yml` opens
-when it is run with `prepare` - the release itself only tags the commit that
-lands. This fork uses CalVer (`YYYY.M.PATCH`, no `v` prefix) on its own line,
+when it is run with `prepare`, or which the hive opens with
+`scripts/next_version.py --write` (see "Owner's standing decisions") - the
+release itself only tags the commit that lands. This fork uses CalVer (`YYYY.M.PATCH`, no `v` prefix) on its own line,
 not upstream's 2.x semver - see CONTRIBUTING.md, "Releases".
 
 **`strings.json` cannot contain literal URLs.** hassfest rejects them. Pass them
@@ -335,10 +336,10 @@ still apply to the pull request; this section only removes the question.
   when the repository variable `AUTO_RELEASE_ENABLED` is `true` (a repository
   setting, so turning it on is the owner's decision) and the month has
   component changes; otherwise the release waits for the owner to start it.
-  Here the version is picked by the rule in the `prepare` run of the release
-  workflow. Once #778 moves that rule into a script the hive can run, open the
-  pull request with it as `docs/ai-ops-runbook.md` describes; until then, ask
-  the owner only to start `prepare`. A pre-release version, a version the
+  The version is picked by `scripts/next_version.py`, the rule the `prepare`
+  run of the release workflow also uses: open the pull request with it as
+  `docs/ai-ops-runbook.md` ("A version-bump pull request without prepare")
+  describes. A pre-release version, a version the
   `prepare` rule would not pick, a breaking change, or anything about
   licensing still goes to the owner.
 

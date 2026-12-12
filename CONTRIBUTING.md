@@ -161,6 +161,14 @@ That makes a release two steps:
 
    Re-running **prepare** for the same version replaces the `release/<version>`
    branch and reuses a pull request that is already open.
+
+   The hive may open the same pull request without **prepare**, under the
+   AGENTS.md standing decision "Version bump for a scheduled release".
+   **prepare** picks the number with `scripts/next_version.py`, and the hive
+   runs that script too: `python3 scripts/next_version.py --write` sets the
+   next version in the manifest and prints it. The pull request comes from
+   `release/<version>`, is titled `chore(release): <version>`, and is reviewed
+   and merged like any other.
 2. **Release it.** Once that pull request is merged, run the workflow again
    without **prepare**, or wait for the monthly run. It reads the version off
    the merged manifest, tags that commit, and publishes with notes generated
