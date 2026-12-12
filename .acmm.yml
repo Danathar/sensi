@@ -40,8 +40,9 @@ waivers:
       events, each naming the repository, the issue or pull request number,
       the agent, the backend and the model. Hive also signs what it opens
       here: a footer naming the agent, backend and model on its pull
-      requests, and the agent on its issues. A person merges, as
-      docs/SECURITY-AI.md requires. The files this criterion accepts are an
+      requests, and the agent on its issues. Merges follow CI plus the
+      hive's reviewer, with the owner's short list in docs/risk-tiers.md,
+      as docs/SECURITY-AI.md describes. The files this criterion accepts are an
       in-repository audit workflow or script, which would duplicate a record
       Hive already keeps outside this repository; see docs/SECURITY-AI.md,
       "One autonomous path, and it is Hive".
