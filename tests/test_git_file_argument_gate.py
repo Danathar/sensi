@@ -4294,6 +4294,107 @@ _CORPUS: tuple[_Row, ...] = (
     ),
     _Row(
         "environment",
+        "wait -pPATH; git log -1",
+        _REFUSED,
+        "wait unsets the name its -p takes, attached here, and with no job "
+        "leaves PATH unset, so bash looks git up in the working directory",
+    ),
+    _Row(
+        "environment",
+        "wait -n; git log -1",
+        _ALLOWED,
+        "a wait with no -p names no variable, so nothing git reads changes",
+    ),
+    _Row(
+        "environment",
+        "[[ 1 -lt PATH=2 ]]; git status",
+        _REFUSED,
+        "both sides of a [[ ]] number comparison are arithmetic, so the "
+        "comparison assigns PATH before git status is looked up",
+    ),
+    _Row(
+        "environment",
+        "declare -i n; n=PATH=2; git status",
+        _REFUSED,
+        "the integer attribute makes the later plain assignment arithmetic, "
+        "so it assigns PATH as well as n",
+    ),
+    _Row(
+        "environment",
+        "declare n; n=PATH; git status",
+        _ALLOWED,
+        "without -i or -n the later assignment gives n the text PATH and "
+        "touches no variable git reads",
+    ),
+    _Row(
+        "environment",
+        ": {PATH}<<<x; git status",
+        _REFUSED,
+        "a descriptor variable before a redirection operator takes the new "
+        "descriptor's number, so PATH becomes a number",
+    ),
+    _Row(
+        "environment",
+        ": {fd}<<<x; git status",
+        _ALLOWED,
+        "a descriptor variable git takes nothing from, as the shared corpus allows it",
+    ),
+    _Row(
+        "options",
+        "touch x; git -C tests log -1",
+        _REFUSED,
+        "an earlier command may have put a link where tests was, and git -C "
+        "follows it out of the checkout as a cd would",
+    ),
+    _Row(
+        "options",
+        "git status && git -C tests log -1",
+        _ALLOWED,
+        "a plain git status makes no link, so -C names the folder of the "
+        "checkout that the hook resolved",
+    ),
+    _Row(
+        "options",
+        "touch x; git --no-pager -C tests log -1",
+        _REFUSED,
+        "the walk over git's global options steps past --no-pager and still "
+        "finds the -C an earlier command may have made a link for",
+    ),
+    _Row(
+        "options",
+        "touch x; cat <git",
+        _ALLOWED,
+        "git here is only the file a redirection reads, so no git runs and "
+        "there is no -C to follow",
+    ),
+    _Row(
+        "environment",
+        "wait 1 -pPATH; git log -1",
+        _ALLOWED,
+        "wait stops reading options at its first operand, so -pPATH is a job "
+        "to wait for and PATH is left alone",
+    ),
+    _Row(
+        "environment",
+        "echo $[PATH=7]; git log -1",
+        _REFUSED,
+        "the older $[ ] arithmetic assigns PATH with no NAME=value word in "
+        "sight, before git log is looked up",
+    ),
+    _Row(
+        "environment",
+        "echo ${a[PATH=1]}; git log -1",
+        _REFUSED,
+        "an array subscript in a parameter expansion is arithmetic, so it assigns PATH",
+    ),
+    _Row(
+        "environment",
+        "echo ${x:PATH=1}; git log -1",
+        _REFUSED,
+        "a substring offset is arithmetic, so it assigns PATH",
+    ),
+    _Row(
+        "environment",
         "XDG_CONFIG_HOME=planted; git log -p",
         _REFUSED,
         "git reads $XDG_CONFIG_HOME/git/config as global config, and the "

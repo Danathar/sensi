@@ -53,7 +53,7 @@ OUTSIDE = "outside"
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "2d58479cda288644c1c1cf2052356316c986bafbd3ce6fb909c00c0fd1bb1be5"
+CANONICAL_SHA256 = "688e2326630edc7d7bbf240f78279133ab74a5f93a494f43278b453bf2ff6b75"
 
 
 def allow_prefixes(settings: dict) -> list[str]:
@@ -138,12 +138,28 @@ GIT_OPTIONS_WITH_VALUE = {
 #       ruling for syncing the shared command-refusal list (AGENTS.md in
 #       Danathar/atomic-image-builder) is to list an allow row that fails only
 #       because a gate is stricter on purpose, and assert it is still refused.
+#   config-reach-allow-declare-integer      `declare -i n=1; git log -p`: a
+#       value given to any `declare`, `typeset`, `local`, `export` or
+#       `readonly` is refused whatever its options say, because which name it
+#       gives a value to is deliberately not modelled.
+#   config-reach-allow-descriptor-variable  `exec {fd}>/dev/null; git log -1`:
+#       a `/dev/null` word is a path outside the checkout to the operand scan
+#       of a string that runs `git log`, whichever command the redirection
+#       belongs to; only `</dev/null` is the shell's own and passes.
+#   dir-change-cdpath-allow-dot-slash       `CDPATH=/tmp; cd ./tests && git log -1`
+#   dir-change-cdpath-allow-root            `CDPATH=/tmp; cd "$CLAUDE_PROJECT_DIR"
+#       && git log -1`: no `cd` is followed once CDPATH is named in the string,
+#       and a `$` word is refused in a string that runs `git log`.
 OVER_REFUSED_ROWS = frozenset(
     {
         "allow-quoted-substitution-argument",
         "allow-quoted-substitution-array",
         "allow-quoted-substitution-assignment",
+        "config-reach-allow-declare-integer",
+        "config-reach-allow-descriptor-variable",
         "config-removal-allow-env-split-other-u",
+        "dir-change-cdpath-allow-dot-slash",
+        "dir-change-cdpath-allow-root",
     }
 )
 MAX_BRACE_WORDS = 32
