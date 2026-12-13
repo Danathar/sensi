@@ -163,8 +163,14 @@ supply-chain concern.
   are refused as a stand-alone assignment, as `(( HOME = 1 ))`, and through a
   builtin that assigns its operand: `read -r HOME`, `printf -v HOME`,
   `mapfile -t PATH`, `readarray`, `getopts`, `let` and the variable of a `for`
-  or `select` loop. A name outside that list is left alone (`TZ=UTC; git log
-  -1` passes). `git --shallow-file FILE` reads FILE as the list of shallow
+  or `select` loop. So is every other way bash gives such a name a value with
+  no `NAME=value` word in sight: a `local HOME=/tmp` in a function, `wait -p
+  PATH` (which leaves PATH unset when no job ends), any name in arithmetic
+  (`let x=HOME=1`, `[[ x=HOME=1 -eq 1 ]]`, `$[HOME=7]`, `"$((HOME=1))"`, a
+  substring offset `${x:HOME=1}`), a descriptor variable (`exec {HOME}>f`,
+  `: {PATH}<<<x`), and a later plain assignment to a variable `declare -i` or
+  `declare -n` made arithmetic or a reference. A name outside that list is
+  left alone (`TZ=UTC; git log -1` passes). `git --shallow-file FILE` reads FILE as the list of shallow
   commits and quotes the first line it cannot parse, so it is refused wherever
   it stands among git's global options. Two more options of that kind are not
   reachable through this repository's allow list, so the corpus rows for them
@@ -184,7 +190,8 @@ supply-chain concern.
   pass. A relative `cd` that follows any command other than a `cd` or a plain
   `git status`, `diff`, `log` or `show` is not followed either, because that
   command may have made the link the `cd` enters (`ln -s / t && cd t && git
-  diff -- x .env`). `env -C DIR` and
+  diff -- x .env`), and `git -C DIR` after such a command is refused for the
+  same reason (`ln -s / t; git -C t diff -- x .env`). `env -C DIR` and
   `env --chdir=DIR` start git in another folder the same way and are refused
   in front of git whatever the folder, since the attached spellings leave no
   path for the hook to read, and so are they in front of a shell handed a

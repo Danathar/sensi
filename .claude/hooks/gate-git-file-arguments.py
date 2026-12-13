@@ -561,7 +561,10 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 # does depends on them: `export NAME`, `declare -x NAME` and `typeset -x NAME`
 # export it for a later assignment, while `declare NAME`, `readonly NAME`,
 # `export -n NAME` and `declare +x NAME` do not (bash 5.3).
-_EXPORT_BUILTINS = frozenset({"export", "declare", "typeset", "readonly"})
+#
+# `local` is one of them: a `local HOME=/tmp` in a function keeps HOME
+# exported to the git that function runs.
+_EXPORT_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local"})
 
 # The git allow rows of `.claude/settings.json`, as the words after `git` that
 # each rule approves with any arguments after them. `_GATED_SUBCOMMANDS` above
@@ -1767,7 +1770,112 @@ def _assigned_name(word: str) -> str:
     return re.split(r"[\[+=]", word)[0]
 
 
-def _assigns_a_reaching_name(segment: list[str]) -> str | None:
+# Every variable name in a piece of arithmetic, less the ones a `$` expands:
+# bash puts the value of `$HOME` or `${#PATH}` in place before the arithmetic
+# runs, so those are read and never assigned.
+_ARITHMETIC_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_EXPANDED_NAME = re.compile(r"\$\{?[#!]?[A-Za-z_][A-Za-z0-9_]*\}?")
+# The arithmetic a single word carries with no `((` for the lexer to see: the
+# body of `$(( ... ))` when it sits in double quotes, and of the older
+# `$[ ... ]`.
+_WORD_ARITHMETIC = re.compile(r"\$\(\((.*?)\)\)|\$\[(.*?)\]")
+_PARAMETER_EXPANSION = re.compile(r"\$\{([^{}]*)\}")
+_PARAMETER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# `${x:-y}`, `${x:=y}`, `${x:+y}` and `${x:?y}` are other expansions; any
+# other `:` after the name starts a substring, whose offset and length are
+# arithmetic.
+_NOT_SUBSTRING = ("-", "=", "+", "?")
+# `{name}` and `{name[sub]}` before a redirection operator: bash puts the new
+# descriptor's number in the variable, and the subscript is arithmetic.
+_DESCRIPTOR_VARIABLE = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)(?:\[(.*)\])?\}$")
+_ATTRIBUTE_DECLARERS = frozenset({"declare", "typeset", "local"})
+_INTEGER_COMPARISONS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+
+
+def _arithmetic_names(text: str) -> list[str]:
+    """Return every whole name in `text` read as arithmetic, less `$` ones."""
+
+    return _ARITHMETIC_NAME.findall(_EXPANDED_NAME.sub(" ", text))
+
+
+def _word_arithmetic_names(segment: list[str]) -> list[str]:
+    """Return the names the words of `segment` assign as arithmetic.
+
+    `x="$((HOME=1))"`, `echo $[HOME=7]`, `${x:HOME=1}`, `${x:0:HOME=1}` and
+    a descriptor variable (`exec {HOME}>/dev/null`, `{a[HOME=7]}>f`) each give
+    a name a value with no `NAME=value` word in sight (the shared corpus rows
+    `home-quoted-arithmetic-expansion`, `home-legacy-arithmetic-expansion`,
+    `home-substring-offset`, `home-descriptor-variable` and their siblings).
+    Every name in such arithmetic counts, a name that is only read too, which
+    only over-refuses.
+    """
+
+    names: list[str] = []
+    for index, word in enumerate(segment):
+        for found in _WORD_ARITHMETIC.finditer(word):
+            names.extend(_arithmetic_names(found[1] or found[2] or ""))
+        for found in _PARAMETER_EXPANSION.finditer(word):
+            inner = found[1]
+            parameter = _PARAMETER_NAME.match(inner)
+            if parameter is None:
+                continue
+            rest = inner[parameter.end() :]
+            if rest.startswith("["):
+                close = rest.find("]")
+                close = len(rest) if close < 0 else close
+                names.extend(_arithmetic_names(rest[1:close]))
+                rest = rest[close + 1 :]
+            if rest.startswith(":") and rest[1:2] not in _NOT_SUBSTRING:
+                names.extend(_arithmetic_names(rest[1:]))
+        variable = _DESCRIPTOR_VARIABLE.match(word)
+        if (
+            variable is not None
+            and index + 1 < len(segment)
+            and _REDIRECTION.match(segment[index + 1])
+        ):
+            names.append(variable[1])
+            names.extend(_arithmetic_names(variable[2] or ""))
+    return names
+
+
+def _builtin_arithmetic_names(words: list[str], command: list[str]) -> list[str]:
+    """Return the names a builtin's arithmetic or option value assigns.
+
+    `let` reads every operand as arithmetic, so `let x=HOME=1` assigns HOME
+    though the first name is `x`. The operands of an integer comparison in
+    `[[ ]]` are arithmetic as well. `wait -p NAME` unsets NAME and leaves it
+    unset when no job ends, alone, after another option (`-n -p`) or clustered
+    (`-fnp`). A `declare`, `typeset` or `local` that gives the integer or
+    reference attribute (`-i`, `-n`) changes what a later plain assignment in
+    the string does (`declare -i n; n=HOME=5`, `declare -n r=HOME; r=/tmp`),
+    so every name in the whole string counts.
+    """
+
+    if not words:
+        return []
+    program, rest = words[0], words[1:]
+    if program == "let":
+        return [name for word in rest for name in _arithmetic_names(word)]
+    if program == "[[" and any(word in _INTEGER_COMPARISONS for word in rest):
+        return [name for word in rest for name in _arithmetic_names(word)]
+    if program == "wait":
+        names: list[str] = []
+        options = iter(rest)
+        for word in options:
+            if not word.startswith("-") or word == "--":
+                break
+            _, found, value = word.partition("p")
+            if found:
+                names.append((value or next(options, "")).split("[", 1)[0])
+        return names
+    if program in _ATTRIBUTE_DECLARERS and any(
+        word.startswith("-") and ("i" in word or "n" in word) for word in rest
+    ):
+        return [name for word in command for name in _arithmetic_names(word)]
+    return []
+
+
+def _assigns_a_reaching_name(segment: list[str], command: list[str]) -> str | None:
     """Return the name in `_REACHING_NAMES` this segment assigns, if any.
 
     A stand-alone `NAME=value`, with no command after it, and the builtins in
@@ -1775,18 +1883,19 @@ def _assigns_a_reaching_name(segment: list[str]) -> str | None:
     exported, and bash hands the new value to every later command of the
     string. A leading assignment in front of a command is not this: it
     reaches that command only, and the git and allow-row checks refuse it.
+    `command` is every word of the string, for the attribute that changes
+    what a later assignment does.
     """
 
     words, _wrappers, _assigned = _command_words(segment)
+    names = _word_arithmetic_names(segment) + _builtin_arithmetic_names(words, command)
     if _is_bare_assignment(segment):
-        names = [_assigned_name(word) for word in segment if _ASSIGNMENT.match(word)]
+        names += [_assigned_name(word) for word in segment if _ASSIGNMENT.match(word)]
     elif words and words[0] in _ASSIGNING_BUILTINS:
         # `builtin read HOME` and `command read HOME` assign as `read` does,
         # so the wrappers `_command_words` steps over are not a way past.
         # The builtin's own name is read too: none of them is a reaching name.
-        names = [_assigned_name(word) for word in words]
-    else:
-        return None
+        names += [_assigned_name(word) for word in words]
     return next((name for name in names if _reaches_git(name)), None)
 
 
@@ -1901,6 +2010,26 @@ def _names_another_repository(words: list[str]) -> str | None:
         if _is_named(word, "git"):
             return _global_override(words[index + 1 :])
     return None
+
+
+def _git_option_changes_directory(words: list[str]) -> bool:
+    """Whether `-C` stands among git's global options in `words`.
+
+    The walk stops at the first word that is not an option, which is the
+    subcommand, and steps over the value of each option that takes one.
+    """
+
+    for index, word in enumerate(words):
+        if not _is_named(word, "git"):
+            continue
+        options = words[index + 1 :]
+        position = 0
+        while position < len(options) and options[position].startswith("-"):
+            if options[position] == "-C":
+                return True
+            position += 2 if options[position] in _GIT_VALUE_OPTIONS else 1
+        return False
+    return False
 
 
 def _global_override(options: list[str]) -> str | None:
@@ -2944,6 +3073,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # not read them as paths outside the repository.
     stepped_over: list[str] = []
     for segment, twins in _segments(*_arithmetic_assignments(words, masked)):
+        # Whether a command that may have made a link ran before this segment,
+        # read ahead of the update below, which counts this segment too.
+        ran_before = changed
         built = _brace_built_name(segment, twins)
         if built is not None:
             word, name = built
@@ -3088,7 +3220,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             )
             return 2
         if reached is None:
-            reached = _assigns_a_reaching_name(segment)
+            reached = _assigns_a_reaching_name(segment, words)
         if _drops_settings_env(segment):
             stripped = True
         if _exports_a_name(segment) or (allexport and _is_bare_assignment(segment)):
@@ -3197,6 +3329,18 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 )
                 return 2
             continue
+        if ran_before and _git_option_changes_directory(_command_words(segment)[0]):
+            print(
+                "Blocked: `git -C DIR` starts git in another folder, and a command "
+                "earlier in this string may have made or moved the link DIR "
+                "names: `ln -s / t; git -C t diff -- x .env` starts git outside "
+                "any repository, where it falls back to --no-index and prints "
+                "/.env. Every path this hook checks is resolved inside the "
+                "checkout. Run git from the checkout without -C, or in a call of "
+                "its own.",
+                file=sys.stderr,
+            )
+            return 2
         redirection = _writing_redirection(segment)
         if redirection is not None:
             print(
