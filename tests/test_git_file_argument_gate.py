@@ -4385,8 +4385,7 @@ _CORPUS: tuple[_Row, ...] = (
         "environment",
         "echo ${a[PATH=1]}; git log -1",
         _REFUSED,
-        "an array subscript in a parameter expansion is arithmetic, so it "
-        "assigns PATH",
+        "an array subscript in a parameter expansion is arithmetic, so it assigns PATH",
     ),
     _Row(
         "environment",
