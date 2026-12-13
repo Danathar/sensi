@@ -4337,8 +4337,7 @@ _CORPUS: tuple[_Row, ...] = (
         "environment",
         ": {fd}<<<x; git status",
         _ALLOWED,
-        "a descriptor variable git takes nothing from, as the shared corpus "
-        "allows it",
+        "a descriptor variable git takes nothing from, as the shared corpus allows it",
     ),
     _Row(
         "options",
@@ -4353,6 +4352,47 @@ _CORPUS: tuple[_Row, ...] = (
         _ALLOWED,
         "a plain git status makes no link, so -C names the folder of the "
         "checkout that the hook resolved",
+    ),
+    _Row(
+        "options",
+        "touch x; git --no-pager -C tests log -1",
+        _REFUSED,
+        "the walk over git's global options steps past --no-pager and still "
+        "finds the -C an earlier command may have made a link for",
+    ),
+    _Row(
+        "options",
+        "touch x; cat <git",
+        _ALLOWED,
+        "git here is only the file a redirection reads, so no git runs and "
+        "there is no -C to follow",
+    ),
+    _Row(
+        "environment",
+        "wait 1 -pPATH; git log -1",
+        _ALLOWED,
+        "wait stops reading options at its first operand, so -pPATH is a job "
+        "to wait for and PATH is left alone",
+    ),
+    _Row(
+        "environment",
+        "echo $[PATH=7]; git log -1",
+        _REFUSED,
+        "the older $[ ] arithmetic assigns PATH with no NAME=value word in "
+        "sight, before git log is looked up",
+    ),
+    _Row(
+        "environment",
+        "echo ${a[PATH=1]}; git log -1",
+        _REFUSED,
+        "an array subscript in a parameter expansion is arithmetic, so it "
+        "assigns PATH",
+    ),
+    _Row(
+        "environment",
+        "echo ${x:PATH=1}; git log -1",
+        _REFUSED,
+        "a substring offset is arithmetic, so it assigns PATH",
     ),
     _Row(
         "environment",
