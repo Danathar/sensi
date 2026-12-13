@@ -5784,3 +5784,113 @@ def test_a_decision_past_the_budget_is_a_refusal() -> None:
     )
     assert completed.returncode == 2, completed.stderr
     assert "could not finish checking the command" in completed.stderr
+
+
+def _load_gate():
+    """Return the hook loaded as a module, to read a helper's answer directly."""
+
+    spec = importlib.util.spec_from_file_location("gate", _HOOK)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate
+
+
+@pytest.mark.parametrize(
+    ("segment", "expected"),
+    [
+        (["x=$((HOME=1))"], ["HOME"]),
+        (["echo", "$[HOME=7]"], ["HOME"]),
+        (["$(())"], []),
+        (["${x:HOME=1}"], ["HOME"]),
+        (["${x:0:HOME=1}"], ["HOME"]),
+        (["${x:-HOME}"], []),
+        (["${x:=HOME}"], []),
+        (["${x:+HOME}"], []),
+        (["${x:?HOME}"], []),
+        (["${x%HOME}"], []),
+        (["${x[HOME=1]}"], ["HOME"]),
+        (["${x[a]:-b}"], ["a"]),
+        (["${x[a]:b=1}"], ["a", "b"]),
+        (["${x[HOME=y}"], ["HOME", "y"]),
+        (["{HOME}"], []),
+        (["{HOME}", "x"], []),
+        (["{HOME}", ">"], ["HOME"]),
+        (["{a[HOME=7]}", ">"], ["a", "HOME"]),
+    ],
+)
+def test_arithmetic_in_a_word_gives_the_names_it_assigns(
+    segment: list[str], expected: list[str]
+) -> None:
+    """Each spelling gives exactly its names; an `:-` default gives none."""
+
+    assert _load_gate()._word_arithmetic_names(segment) == expected
+
+
+@pytest.mark.parametrize("operator", ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"])
+def test_an_integer_comparison_reads_its_operands_as_arithmetic(operator: str) -> None:
+    """`[[ HOME -eq 1 ]]` evaluates `HOME` as arithmetic, whichever operator."""
+
+    words = ["[[", "HOME", operator, "1", "]]"]
+    assert "HOME" in _load_gate()._builtin_arithmetic_names(words, words)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["[[", "HOME", "=", "1", "]]"],
+        ["test", "HOME", "-eq", "1"],
+        ["wait", "--", "-p", "HOME"],
+        ["declare", "HOME"],
+        ["declare", "n=HOME"],
+        ["declare", "-x", "HOME"],
+        ["export", "-i", "HOME"],
+    ],
+)
+def test_a_builtin_that_does_no_arithmetic_names_nothing(words: list[str]) -> None:
+    """A string comparison, another command and a plain declaration read no name."""
+
+    assert _load_gate()._builtin_arithmetic_names(words, words) == []
+
+
+@pytest.mark.parametrize("program", ["declare", "typeset", "local"])
+@pytest.mark.parametrize("flag", ["-i", "-n"])
+def test_an_attribute_declaration_reads_every_word_of_the_string(
+    program: str, flag: str
+) -> None:
+    """`declare -i n; n=HOME=5` assigns HOME: the later words count too."""
+
+    words = [program, flag, "n"]
+    command = [*words, "n=HOME=5"]
+    assert "HOME" in _load_gate()._builtin_arithmetic_names(words, command)
+
+
+def test_let_and_wait_name_what_they_assign() -> None:
+    """`let x=HOME=1` assigns HOME, and `wait -p HOME` unsets it."""
+
+    gate = _load_gate()
+    assert gate._builtin_arithmetic_names(["let", "HOME=1"], []) == ["HOME"]
+    assert gate._builtin_arithmetic_names(["wait", "-p", "HOME"], []) == ["HOME"]
+    assert gate._builtin_arithmetic_names([], []) == []
+
+
+def test_a_name_with_a_value_after_local_is_exported() -> None:
+    """`local HOME=/tmp` keeps HOME exported to the git the function runs."""
+
+    assert _load_gate()._exports_a_name(["local", "HOME=/tmp"]) is True
+
+
+@pytest.mark.parametrize(
+    ("segment", "expected"),
+    [
+        (["HOME=/tmp"], "HOME"),
+        (["read", "HOME"], "HOME"),
+        (["let", "x=PATH=1"], "PATH"),
+        (["echo", "x"], None),
+    ],
+)
+def test_a_segment_that_assigns_a_reaching_name_is_named(
+    segment: list[str], expected: str | None
+) -> None:
+    """The first of `HOME`, `PATH` and `XDG_CONFIG_HOME` the segment assigns."""
+
+    assert _load_gate()._assigns_a_reaching_name(segment, segment) == expected
