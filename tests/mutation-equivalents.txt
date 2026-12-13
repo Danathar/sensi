@@ -411,3 +411,33 @@ line: 62
 original: return "\n" not in value and re.fullmatch(CALVER_PATTERN, value) is not None
 mutant: return re.fullmatch(CALVER_PATTERN, value) is not None
 reason: equivalent - fullmatch must consume the whole value, so it already rejects any value holding a line break (a trailing one too, which `$` alone would pass); the explicit check is kept as a plain statement of that rule
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 1816
+original: names.extend(_arithmetic_names(found[1] or found[2] or ""))
+mutant: names.extend(_arithmetic_names(found[0] or found[2] or ""))
+reason: equivalent; found[0] is the whole match, and the `$((`, `$[` and closers around the arithmetic hold no name character, so the same names come out
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 1825
+original: close = len(rest) if close < 0 else close
+mutant: close = len(rest) if (close <= 0) else close
+reason: equivalent; rest starts with `[`, so find("]") is -1 or at least 1 and is never 0
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 1825
+original: close = len(rest) if close < 0 else close
+mutant: close = len(rest) if close < 1 else close
+reason: equivalent; rest starts with `[`, so find("]") is -1 or at least 1 and is never 0
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 1826
+original: names.extend(_arithmetic_names(rest[1:close]))
+mutant: names.extend(_arithmetic_names(rest[0:close]))
+reason: equivalent; rest[0] is the `[`, which is no part of a name
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 1829
+original: names.extend(_arithmetic_names(rest[1:]))
+mutant: names.extend(_arithmetic_names(rest[0:]))
+reason: equivalent; rest[0] is the `:`, which is no part of a name

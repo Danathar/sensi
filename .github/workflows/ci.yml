@@ -62,11 +62,16 @@ jobs:
   # one that every test still passes with, unless tests/mutation-equivalents.txt
   # lists it. Advisory for now: the `if:` keeps it off pushes to master, and the
   # ruleset does not require it.
+  #
+  # The limit is generous on purpose. An ordinary pull request finishes in
+  # minutes, but a change of several hundred lines to the command gate hook
+  # has about 170 mutants, each re-running that hook's ~5,800-line test file,
+  # and #789 was cancelled at two hours with 110 of them judged.
   mutation:
     name: mutation (changed lines)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
 
     steps:
       - name: Checkout
