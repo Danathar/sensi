@@ -4960,8 +4960,8 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "the stand-alone assignment put in front of an arithmetic that assigns",
-        "for segment, twins in _segments(*_arithmetic_assignments(words, masked)):",
-        "for segment, twins in _segments(words, masked):",
+        "_segments(*_arithmetic_assignments(words, masked))",
+        "_segments(words, masked)",
         "(( PATH = 1 )); git log -1",
     ),
     (
