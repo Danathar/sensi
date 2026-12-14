@@ -4960,8 +4960,8 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "the stand-alone assignment put in front of an arithmetic that assigns",
-        "for segment, twins in _segments(*_arithmetic_assignments(words, masked)):",
-        "for segment, twins in _segments(words, masked):",
+        "_segments(*_arithmetic_assignments(words, masked))",
+        "_segments(words, masked)",
         "(( PATH = 1 )); git log -1",
     ),
     (
@@ -5894,3 +5894,64 @@ def test_a_segment_that_assigns_a_reaching_name_is_named(
     """The first of `HOME`, `PATH` and `XDG_CONFIG_HOME` the segment assigns."""
 
     assert _load_gate()._assigns_a_reaching_name(segment, segment) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "eval 'cd /tmp'; git diff -- x .env",
+        "eval -- 'cd /tmp'; git diff -- x .env",
+        "eval 'eval \"cd /tmp\"'; git diff -- x .env",
+        "builtin eval cd /tmp; git diff -- x .env",
+        "eval 'HOME=/tmp'; git log -p",
+        "eval 'export HOME=/tmp'; git log -p",
+        "eval 'declare -n r=HOME; r=/tmp'; git log -p",
+        "eval 'unset GIT_CONFIG_COUNT'; git log -p",
+    ],
+)
+def test_what_an_eval_changes_reaches_the_git_after_it(command: str) -> None:
+    """`eval` runs its operands in this shell, so the commands in them are read.
+
+    The directory change, the assignment, the export and the `unset` each sit
+    in one quoted word of the `eval`; without reading that word as a command
+    line, the git after it ran outside the checkout, under a HOME the command
+    chose, or without the settings env (shared corpus rows `dir-change-eval-*`,
+    `home-eval-*` and `settings-env-eval-unset`).
+    """
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "eval 'echo hi'; git log -1",
+        "eval; git log -1",
+        "eval ''; git log -1",
+    ],
+)
+def test_an_eval_that_changes_nothing_git_reads_is_left_alone(command: str) -> None:
+    """An `eval` with no directory change, assignment or unset passes."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_an_eval_nested_past_the_depth_limit_is_refused() -> None:
+    """Each `eval` of an `eval` is one level deeper, and the limit refuses the rest."""
+
+    command = "x"
+    for _ in range(6):
+        command = "eval " + shlex.quote(command)
+    completed = _run(_payload(command + "; git log -1"))
+    assert completed.returncode == 2
+    assert "nests deeper" in completed.stderr
+
+
+def test_an_eval_string_with_an_unbalanced_quote_is_refused() -> None:
+    """A string `eval` would hand bash with a quote left open is not guessed at."""
+
+    completed = _run(_payload("eval 'echo \"x'; git log -1"))
+    assert completed.returncode == 2
+    assert "Blocked" in completed.stderr
