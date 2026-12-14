@@ -2894,6 +2894,59 @@ def _runs_gated_git(words: list[str]) -> bool:
     return any(later in _GATED_SUBCOMMANDS for later in words[first + 1 :])
 
 
+def _eval_segments(
+    segments: list[tuple[list[str], list[str]]], depth: int = 0
+) -> tuple[list[tuple[list[str], list[str]]], list[str]]:
+    """Put the commands an `eval` runs after it, and return their words too.
+
+    `eval` joins its operands with spaces and runs the result in this shell,
+    so `eval 'cd /tmp'; git diff -- x .env` leaves the checkout, `eval
+    'HOME=/tmp'` and `eval 'export HOME=/tmp'` give git a home of the
+    command's choosing, and `eval 'unset GIT_CONFIG_COUNT'` takes the
+    settings env away, each with the change in one quoted word no segment
+    check reads (the shared corpus rows `dir-change-eval-cd-then-diff`,
+    `home-eval-assignment`, `home-eval-export` and `settings-env-eval-unset`).
+    The joined text is lexed as a command line of its own and its segments
+    follow the `eval` segment, so every check that reads a segment reads the
+    commands eval runs, and `eval` inside `eval` is followed to
+    `_MAX_STRING_DEPTH`. The second value is the words of those commands, for
+    the checks that read the whole string (a `declare -n` an eval makes
+    changes what a later assignment does).
+    """
+
+    found: list[tuple[list[str], list[str]]] = []
+    inner_words: list[str] = []
+    for segment, twins in segments:
+        found.append((segment, twins))
+        words = _command_words(segment)[0]
+        if not words or words[0] != "eval":
+            continue
+        operands = words[1:]
+        if operands[:1] == ["--"]:
+            operands = operands[1:]
+        text = " ".join(operands)
+        if not text.strip():
+            continue
+        if depth >= _MAX_STRING_DEPTH:
+            raise _Unreadable(
+                "`eval` nests deeper than this hook reads "
+                f"({_MAX_STRING_DEPTH} deep). Run the commands on their own."
+            )
+        text = _drop_quote_dollars(
+            _newlines_to_separators(_join_continuations(_strip_comments(text)))
+        )
+        spelled = _lex(text)
+        masked = _lex(_mask_quotes(text))
+        # Words and twins that do not pair up raise ValueError in the strict
+        # zips below, which the caller refuses.
+        inner, more = _eval_segments(
+            _segments(*_arithmetic_assignments(spelled, masked)), depth + 1
+        )
+        found.extend(inner)
+        inner_words.extend(spelled + more)
+    return found, inner_words
+
+
 def _is_outside_checkout(cwd: object) -> bool:
     """Whether the payload's `cwd` names a directory outside the checkout.
 
@@ -3072,7 +3125,17 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # runs them and git never receives them, so the operand scan below does
     # not read them as paths outside the repository.
     stepped_over: list[str] = []
-    for segment, twins in _segments(*_arithmetic_assignments(words, masked)):
+    try:
+        segments, eval_words = _eval_segments(
+            _segments(*_arithmetic_assignments(words, masked))
+        )
+    except (_Unreadable, ValueError) as unreadable:
+        # A string eval runs that this cannot read the way bash does (an
+        # unbalanced quote, too deep, a quoting it cannot match) is refused,
+        # as the top level is.
+        print(f"Blocked: {unreadable}", file=sys.stderr)
+        return 2
+    for segment, twins in segments:
         # Whether a command that may have made a link ran before this segment,
         # read ahead of the update below, which counts this segment too.
         ran_before = changed
@@ -3220,7 +3283,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             )
             return 2
         if reached is None:
-            reached = _assigns_a_reaching_name(segment, words)
+            reached = _assigns_a_reaching_name(segment, words + eval_words)
         if _drops_settings_env(segment):
             stripped = True
         if _exports_a_name(segment) or (allexport and _is_bare_assignment(segment)):

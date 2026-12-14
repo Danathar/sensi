@@ -184,7 +184,12 @@ supply-chain concern.
   `cd`, `pushd` or `popd` that may leave the checkout, a later git, gh,
   python3 or ruff command in the same string is refused, and so is one handed
   to a shell or `eval` as a command line (`cd /tmp && sh -c 'git diff -- x
-  .env'`). Only a `cd` or `pushd` into a
+  .env'`). `eval` runs its operands in the current shell, so they are read as
+  a command line of their own and every rule above applies to what they hold:
+  `eval 'cd /tmp'; git diff -- x .env`, `eval 'HOME=/tmp'; git log -p` and
+  `eval 'unset GIT_CONFIG_COUNT'; git log -p` are refused as the typed forms
+  are, and an `eval` that changes none of that (`eval 'echo hi'; git log -1`)
+  passes. Only a `cd` or `pushd` into a
   directory of the checkout named literally, with no `..` and no CDPATH, is
   followed, so `cd tests && git log -1` and `cd tests && sh -c 'git log -1'`
   pass. A relative `cd` that follows any command other than a `cd` or a plain
