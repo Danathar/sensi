@@ -5949,6 +5949,32 @@ def test_an_eval_nested_past_the_depth_limit_is_refused() -> None:
     assert "nests deeper" in completed.stderr
 
 
+def test_an_eval_nested_exactly_to_the_depth_limit_is_still_read() -> None:
+    """Four `eval`s in a row are the deepest chain the hook reads, and it passes."""
+
+    completed = _run(_payload("eval eval eval eval echo hi; git log -1"))
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_the_eval_one_past_the_depth_limit_is_refused() -> None:
+    """The fifth `eval` in a row with a command to run is refused as too deep."""
+
+    completed = _run(_payload("eval eval eval eval eval echo hi; git log -1"))
+    assert completed.returncode == 2
+    assert "nests deeper" in completed.stderr
+
+
+def test_a_bare_eval_at_the_depth_limit_runs_nothing_and_is_not_refused() -> None:
+    """An `eval` with no operands at the deepest level has nothing to read.
+
+    Four `eval`s run the fifth, which has no operands, so there is no text to
+    lex and the depth limit has nothing to refuse.
+    """
+
+    completed = _run(_payload("eval eval eval eval eval; git log -1"))
+    assert completed.returncode == 0, completed.stderr
+
+
 def test_an_eval_string_with_an_unbalanced_quote_is_refused() -> None:
     """A string `eval` would hand bash with a quote left open is not guessed at."""
 
