@@ -81,6 +81,18 @@ supply-chain concern.
   pipes, `2>&1` and input redirections are untouched, and a command no rule
   covers prompts on its own. The gate's test file derives that list from the
   settings file, so a `:*` row added there fails until the hook lists it.
+  A redirection written after a group, or on a function call or an `eval`,
+  belongs to every command inside it, so it is charged to the git that runs
+  there: `{ git diff HEAD; } >.env`, `( git diff HEAD ) >.env`, the same
+  after `fi`, `done` or `esac`, `f() { git diff HEAD; }; f >.env`,
+  `eval 'git diff HEAD' >.env` and `coproc { git diff HEAD; } >.env` are
+  refused as the plain form is, and so are the input redirections
+  (`{ git log --stdin; } <.env`). The hook follows the functions a string
+  defines, the text of an `eval` and the action of a `trap`; a group,
+  function or `eval` that runs no git, `2>&1` and `</dev/null` pass. `exec`
+  with no command moves the shell's own streams, so `exec <.env; git log
+  --stdin` is refused too, wherever the `exec` stands (in a group, an `eval`
+  or a `trap` action). Only git is charged: `(gh pr list) >out` still passes.
   The ten rows with no `:*` (`ruff check .`, `ruff format --check .`,
   `python3 scripts/check_requirements_sync.py`, `git branch`,
   `git branch -a`, `git branch -r`, `git branch -v`, `git branch -vv`,
@@ -148,7 +160,11 @@ supply-chain concern.
   the textconv program that folder's config names. Three things undo
   it, and the hook refuses each. Overriding it for one command: `-c` or
   `--config-env` with a key in the `safe` section, in any case, as in
-  `git -c safe.bareRepository=all log -p`. Naming a repository outright, which
+  `git -c safe.bareRepository=all log -p`. Every other `-c` and
+  `--config-env` key ahead of the subcommand is refused with it, because a
+  key can name a program git runs (`git -c diff.external=prog diff`, `git -c
+  core.fsmonitor=prog status`) and which keys do is git's to say; `git log
+  -c` after the subcommand is a diff option and passes. Naming a repository outright, which
   the setting allows by design: `--git-dir` in either spelling, `--work-tree`
   and `--bare`. Taking the settings out of git's environment, so that the
   `GIT_CONFIG_*` variables are gone when git starts: `unset`, `export -n` and

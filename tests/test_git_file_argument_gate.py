@@ -268,8 +268,8 @@ def test_a_path_with_a_nul_byte_is_refused(command: str, fragment: str) -> None:
         # git accepts unambiguous abbreviations; the gate matches by prefix so
         # it does not have to know which ones git accepts this version.
         ("git diff --o=/tmp/x", "--o"),
-        # git -c key=value diff: the subcommand is not the first non-option.
-        ("git -c core.pager=cat diff --no-index a b", "--no-index"),
+        # git --no-pager diff: the subcommand is not the first non-option.
+        ("git --no-pager diff --no-index a b", "--no-index"),
         # Git enters --no-index mode implicitly when a path points outside the
         # working tree, even when the option is omitted.
         ("git diff secrets.yaml /dev/null", "/dev/null"),
@@ -4232,9 +4232,10 @@ _CORPUS: tuple[_Row, ...] = (
     _Row(
         "options",
         "git -c branch.unsafe.merge=x status",
-        _ALLOWED,
-        "only a key in the safe section is refused, not one whose name merely "
-        "contains safe. further along",
+        _REFUSED,
+        "every -c key ahead of the subcommand is refused, because a key can "
+        "name a program git runs; a key that merely contains safe. further "
+        "along is no exception",
     ),
     _Row(
         "options",
@@ -4859,6 +4860,76 @@ _CORPUS: tuple[_Row, ...] = (
         "the walk steps over the separated value, so a later --git-dir is "
         "still read as a global option",
     ),
+    _Row(
+        "options",
+        "git -c diff.external=/tmp/evil diff",
+        _REFUSED,
+        "diff.external names a program git runs once per changed path, and "
+        "-c sets it for this one command",
+    ),
+    _Row(
+        "options",
+        "git --config-env=core.fsmonitor=V diff",
+        _REFUSED,
+        "core.fsmonitor names a program git runs, and --config-env takes it "
+        "from the variable V",
+    ),
+    _Row(
+        "options",
+        "git log -c -1",
+        _ALLOWED,
+        "-c after the subcommand is the combined-diff option of git log, not "
+        "the global option that sets config",
+    ),
+    _Row(
+        "redirection",
+        "{ git diff HEAD; } >.env",
+        _REFUSED,
+        "bash opens the file for the whole group, so git's output truncates "
+        ".env as git diff HEAD >.env does",
+    ),
+    _Row(
+        "redirection",
+        "( git log --stdin ) <.env",
+        _REFUSED,
+        "the subshell's standard input is .env, which git log --stdin quotes "
+        "the first line of, as in the plain form",
+    ),
+    _Row(
+        "redirection",
+        "f() { git diff HEAD; }; f >.env",
+        _REFUSED,
+        "a redirection on a call of the function is opened for every command "
+        "its body runs, git included",
+    ),
+    _Row(
+        "redirection",
+        "eval 'git diff HEAD' >.env",
+        _REFUSED,
+        "bash opens the redirection written on eval for every command the "
+        "eval text runs",
+    ),
+    _Row(
+        "redirection",
+        "exec <.env; git log --stdin",
+        _REFUSED,
+        "exec with no command moves the shell's own standard input to .env, "
+        "so the later git reads it",
+    ),
+    _Row(
+        "redirection",
+        "{ echo hi; } >out.txt; git log -1",
+        _ALLOWED,
+        "the group runs no git, so its redirection is not git's and the git "
+        "after it has none",
+    ),
+    _Row(
+        "redirection",
+        "exec </dev/null; git log --stdin",
+        _ALLOWED,
+        "the shell's standard input becomes /dev/null, which has nothing for "
+        "git to quote back",
+    ),
 )
 
 
@@ -5462,9 +5533,11 @@ def test_no_allow_rule_reaches_a_redirection_written_after_a_group() -> None:
     `(git diff HEAD) >custom_components/sensi/client.py` and
     `{ git log --stdin; } <.env` write and read the same files as the refused
     `git diff HEAD >custom_components/sensi/client.py` and
-    `git log --stdin <.env`, but the redirection stands outside the git
-    command, and the gate does not charge it to git (#272). It does not need
-    to while nothing here reaches those strings: Claude Code asks before it
+    `git log --stdin <.env`. The gate now charges a redirection after a group
+    that runs git to that git (`_GroupReader`, the shared corpus rows
+    `grouped-redirect-*`), but it still charges none to the other allow-listed
+    commands (`(gh pr list) >out` passes). Those need no charge while nothing
+    here reaches those strings: Claude Code asks before it
     runs any command that contains a subshell or a brace group, whatever the
     allow rows say about the command inside ("Contains subshell", "Contains
     compound_statement"). Checked on 2.1.273 and 2.1.280 with
@@ -5981,3 +6054,189 @@ def test_an_eval_string_with_an_unbalanced_quote_is_refused() -> None:
     completed = _run(_payload("eval 'echo \"x'; git log -1"))
     assert completed.returncode == 2
     assert "Blocked" in completed.stderr
+
+
+# --------------------------------------------------------------------------
+# A redirection written on a group, a function call, an eval or an exec.
+#
+# bash opens the redirection for every command inside, so it is charged to the
+# git that runs there, as the shared corpus rows `grouped-redirect-*`,
+# `function-call-redirect-*`, `eval-redirect-*`, `coproc-redirect-*` and
+# `exec-redirect-*` ask.
+# --------------------------------------------------------------------------
+
+_WRITTEN = "is written on"
+_FED = "hands standard input to"
+_EXEC = "an earlier `exec`"
+_FUNCTION_CHAIN = (
+    "f1() { git diff HEAD; }; "
+    + "; ".join(f"f{n + 1}() {{ f{n}; }}" for n in range(1, 10))
+    + "; f10 >.env"
+)
+
+
+@pytest.mark.parametrize(
+    ("command", "fragment"),
+    [
+        # A brace group, a subshell and the keyword forms, each closed with
+        # the redirection after it.
+        ("{ git diff HEAD; } >.env", _WRITTEN),
+        ("{ git status; } >>notes.txt", _WRITTEN),
+        ("( git diff HEAD ) >.env", _WRITTEN),
+        ("(git diff HEAD) >.env", _WRITTEN),
+        ("if true; then git diff HEAD; fi >.env", _WRITTEN),
+        ("for i in 1; do git diff HEAD; done >.env", _WRITTEN),
+        ("while true; do git diff HEAD; done >.env", _WRITTEN),
+        ("case x in x) git diff HEAD;; esac >.env", _WRITTEN),
+        ("case x in (x) git diff HEAD;; esac >.env", _WRITTEN),
+        ("case x in y) echo hi;; x) git diff HEAD;; esac >.env", _WRITTEN),
+        ("{ { git diff HEAD; }; echo hi; } >.env", _WRITTEN),
+        ("{ git diff HEAD; } 2>&1 >.env", _WRITTEN),
+        ("time { git diff HEAD; } >.env", _WRITTEN),
+        ("! { git diff HEAD; } >.env", _WRITTEN),
+        ("{ git log --stdin; } <.env", _FED),
+        ("( git log --stdin ) <.env", _FED),
+        ("if true; then git log --stdin; fi <.env", _FED),
+        ("{ git log --stdin; } </etc/passwd", _FED),
+        ("cd tests; { git log --stdin; } <revs.txt", _FED),
+        # A function is a group: the redirection on a call reaches its body.
+        ("f() { git diff HEAD; }; f >.env", _WRITTEN),
+        ("function f { git diff HEAD; }; f >.env", _WRITTEN),
+        ("function f() { git diff HEAD; }; f >.env", _WRITTEN),
+        ("f() ( git diff HEAD ); f >.env", _WRITTEN),
+        ("f() if true; then git diff HEAD; fi; f >.env", _WRITTEN),
+        ("function f while true; do git log --stdin; done; f <.env", _FED),
+        ("f() { git log --stdin; }; f <.env", _FED),
+        ("f() { git diff HEAD; } >.env", _WRITTEN),
+        ("f() { g; }; g() { git diff HEAD; }; f >.env", _WRITTEN),
+        ("f() { git diff HEAD; }; g() { f; }; g >.env", _WRITTEN),
+        ("f() { git diff HEAD; }; { f; } >.env", _WRITTEN),
+        (_FUNCTION_CHAIN, _WRITTEN),
+        # An eval runs its text in this shell, with the redirection on it.
+        ("eval git diff HEAD >.env", _WRITTEN),
+        ("eval 'git diff HEAD' >.env", _WRITTEN),
+        ("eval -- 'git diff HEAD' >.env", _WRITTEN),
+        ("eval 'git log --stdin' <.env", _FED),
+        ("{ eval git diff HEAD; } >.env", _WRITTEN),
+        ("f() { git diff HEAD; }; eval f >.env", _WRITTEN),
+        ("f() { git diff HEAD; }; eval 'f >.env'", _WRITTEN),
+        ("eval 'f() { git diff HEAD; }'; f >.env", _WRITTEN),
+        ("eval 'f() { git log --stdin; }'; f <.env", _FED),
+        ("eval 'f() { git diff HEAD; }'; eval f >.env", _WRITTEN),
+        ("coproc { git diff HEAD; } >.env", _WRITTEN),
+        ("coproc NAME { git diff HEAD; } >.env", _WRITTEN),
+        ("coproc { git log --stdin; } <.env", _FED),
+        # exec with no command moves the shell's own streams for what follows.
+        ("exec <.env; git log --stdin", _EXEC),
+        ("exec 3<.env; git log --stdin <&3", _EXEC),
+        ("exec 0<.env; git log --stdin", _EXEC),
+        ("exec >.env; git log -1", _EXEC),
+        ("{ exec <.env; git log --stdin; }", _EXEC),
+        ("eval 'exec <.env'; git log --stdin", _EXEC),
+        ("trap 'exec <.env' DEBUG; git log --stdin", _EXEC),
+        ("trap -- 'exec <.env' DEBUG; git log --stdin", _EXEC),
+        ("exec <.env; bash -c 'git log --stdin'", _EXEC),
+        ("cd tests; exec <notes.txt; git log -1", _EXEC),
+    ],
+)
+def test_a_redirection_on_a_group_is_charged_to_the_git_inside(
+    command: str, fragment: str
+) -> None:
+    """The redirection is the shell's write or read for every command inside."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert fragment in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The group, function or eval runs no git, so its redirection is not
+        # git's and the git after it has none.
+        "f() { echo hi; }; f >out; git diff HEAD",
+        "f() if true; then echo hi; fi; f >out; git diff HEAD",
+        "{ echo hi; } >out.txt; git log -1",
+        "case x in x) echo hi;; esac >out; git log -1",
+        "eval echo hi >out; git diff HEAD",
+        # Descriptors and /dev/null read nothing and write no path.
+        "f() { git diff HEAD; }; f",
+        "f() { git diff HEAD; }; f 2>&1",
+        "f() { git log --stdin; }; f </dev/null",
+        "{ git log -1; } 2>&1",
+        "coproc git log -1",
+        "coproc { git log -1; } 2>&1",
+        "eval git diff HEAD 2>&1",
+        "eval 'f() { git diff HEAD; }'; f 2>&1",
+        "exec </dev/null; git log --stdin",
+        "exec git describe",
+        # A function reached twice, and one that calls itself, are read once.
+        "a() { b; c; }; b() { d; }; c() { d; }; d() { echo hi; }; a >out; git log -1",
+        "f() { f; }; f >out; git log -1",
+        # A closer with no group, a function with no name and a trap whose
+        # text cannot be read are left to the rest of the gate.
+        "git log -1; }",
+        "git log -1; function",
+        "trap 'echo \"x' EXIT; git log -1",
+        "git log -c -1",
+    ],
+)
+def test_a_redirection_on_a_group_that_runs_no_git_passes(command: str) -> None:
+    """Only a redirection that reaches git is refused; ordinary groups run."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_a_trap_nested_past_the_depth_limit_is_not_read_for_ever() -> None:
+    """Each `trap` text is read one level deeper, and the reading stops."""
+
+    command = "echo hi"
+    for _ in range(6):
+        command = f"trap {shlex.quote(command)} EXIT"
+    completed = _run(_payload(f"{command}; git log -1"))
+    assert completed.returncode in (0, 2)
+    assert "Traceback" not in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -c diff.external=/tmp/evil diff",
+        "git -c DIFF.EXTERNAL=/tmp/evil diff",
+        "git -c core.fsmonitor=/tmp/evil diff",
+        "git -c core.fsmonitor=/tmp/evil status",
+        "git --config-env=core.fsmonitor=V diff",
+        "git --config-env core.fsmonitor=V diff",
+        "git -c user.name=x log -1",
+        "git -c",
+    ],
+)
+def test_a_config_option_ahead_of_the_subcommand_is_refused_whatever_its_key(
+    command: str,
+) -> None:
+    """A key can name a program git runs, so no key is let through."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "set config for one command" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <(git log -1) >out",
+        "echo $(git log -1) >out",
+        "{ echo $(git log -1); } >out",
+        "x=$(git log -1); git log -1",
+        "git log -1 >(cat)",
+    ],
+)
+def test_a_substitution_is_read_without_ending_the_group_around_it(
+    command: str,
+) -> None:
+    """The `)` of `$(...)` and `<(...)` closes the substitution, not a group."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode in (0, 2)
+    assert "Traceback" not in completed.stderr
