@@ -886,16 +886,13 @@ def test_reading_the_output_of_a_gated_command_still_works(command: str) -> None
         # A command no allow rule covers prompts on its own, and refusing it
         # here would be the hook deciding a question the settings file already
         # decides. A redirection on another command of the same string is
-        # that command's own. The last two are refused by the Bash tool itself
-        # before any rule or hook sees them ("does not accept compound
-        # statements with redirection", Claude Code 2.1.267).
+        # that command's own. A redirection after a group that runs a gated
+        # command is that command's (#796), and is refused below.
         "echo x >out",
         "python3 scripts/other_script.py >out",
         "echo x >out; gh pr list",
         "gh pr list | tee out",
         ">out echo x; python3 scripts/run_tests.py",
-        "gh pr list; { gh run list; } >out",
-        "(gh pr list) >out",
         "cat <(gh pr list) >out",
         "diff <(gh pr list) <(gh run list)",
     ],
@@ -905,6 +902,157 @@ def test_a_redirection_on_an_unlisted_command_is_left_alone(command: str) -> Non
 
     completed = _run(_payload(command))
     assert completed.returncode == 0, completed.stderr
+
+
+def _nested_traps(depth: int, inner: str) -> str:
+    """Return `inner` wrapped in `depth` traps, each quoting the one inside."""
+
+    for _ in range(depth):
+        inner = f"trap {shlex.quote(inner)} EXIT"
+    return inner
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A redirection after a group, a subshell, an `if`, a loop or a
+        # `case` applies to every command inside it (#796).
+        "{ git diff HEAD; } >.env",
+        "( git log ) >out.txt",
+        "( gh run list ) >out.txt",
+        "gh pr list; { gh run list; } >out",
+        "(gh pr list) >out",
+        "{ bash -c 'git log -1'; } >out.txt",
+        "if true; then git diff HEAD; fi >.env",
+        "for i in 1; do git diff HEAD; done >.env",
+        "while true; do git log --stdin; done <.env",
+        "until false; do git diff HEAD; done >.env",
+        "select i in 1; do git diff HEAD; done >.env",
+        "case x in x) git diff HEAD;; esac >.env",
+        "case x in x) { git diff HEAD; } >.env;; esac",
+        "{ git log --stdin; } <.env",
+        # Any `<` but `</dev/null` counts there, a file inside the checkout
+        # included.
+        "{ git log --stdin; } <revs.txt",
+        # A reserved word in front of the group is not its name.
+        "if true; then { git diff HEAD; } >.env; fi",
+        "while false; do { git log --stdin; } <.env; done",
+        "if false; then :; else { git diff HEAD; } >.env; fi",
+        "if false; then :; elif { git diff HEAD; } >.env; then :; fi",
+        "! { git diff HEAD; } >.env",
+        "time { git diff HEAD; } >.env",
+        # Groups inside groups, and a closing word that is only an argument.
+        "( { git diff HEAD; } >.env )",
+        "{ ( git log ) >out.txt; }",
+        "{ echo }; git diff HEAD; } >.env",
+        "{ echo if; git diff HEAD; } >.env",
+        "{ echo $(true) if; gh run list; } >out.txt",
+        # A redirection on a call applies to the function's body, however
+        # the function is defined and however deep the call goes.
+        "f() { git diff HEAD; }; f >.env",
+        "function f { git diff HEAD; }; f >.env",
+        "function f () { git diff HEAD; }; f >.env",
+        "function f ( git diff HEAD ); f >.env",
+        "f() { g; }; g() { git diff HEAD; }; f >.env",
+        "f() { git diff HEAD; }; g() { :; }; h() { g; f; }; h >.env",
+        "f() if true; then git diff HEAD; fi; f >.env",
+        "function f while true; do git log --stdin; done; f <.env",
+        "f() { git diff HEAD; }; f x >.env",
+        "( f() { git diff HEAD; }; f >.env )",
+        "f() { gh run list; }; f <(true) >out.txt",
+        # A redirection on an `eval` applies to what eval runs, and a
+        # function eval defines is called later.
+        "eval 'git diff HEAD' >.env",
+        "eval 'git log --stdin' <.env",
+        "f() { git diff HEAD; }; eval 'f >.env'",
+        "f() { git diff HEAD; }; eval f >.env",
+        "eval 'f() { git diff HEAD; }'; f >.env",
+        "coproc { git diff HEAD; } >.env",
+        "coproc NAME { git diff HEAD; } >.env",
+        # A bare `exec` with a redirection rewires every later command.
+        "exec <.env; git log --stdin",
+        "exec 3<.env; git log --stdin <&3",
+        "{ exec <.env; git log --stdin; }",
+        "builtin exec <.env; git log --stdin",
+        "exec >out.txt; gh pr list",
+        "exec <.env; bash -c 'git log --stdin'",
+        "eval 'exec <.env'; git log --stdin",
+        "eval -- 'exec <.env'; git log --stdin",
+        "eval 'exec' '<.env'; git log --stdin",
+        "eval 'exec <.env' $(); gh pr list",
+        "trap 'exec <.env' DEBUG; git log --stdin",
+        "trap -- 'exec <.env' DEBUG; git log --stdin",
+        # A trap string the hook cannot read is refused unread.
+        "trap '\"' EXIT; git log -1",
+        _nested_traps(5, "true") + "; git log -1",
+    ],
+)
+def test_a_redirection_after_a_group_call_or_eval_is_refused(command: str) -> None:
+    """The shared corpus rows of #796, and the parser cases they rest on.
+
+    Each redirection here stands outside the segment of the git or gated
+    command it reaches, so no per-segment check charged it to that command.
+    """
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, completed.stderr
+    assert completed.stderr.startswith("Blocked: "), completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { echo hi; }; f >out.txt; git diff HEAD",
+        "f() if true; then echo hi; fi; f >out.txt; git diff HEAD",
+        "f() { f; }; f >out.txt; git log -1",
+        "f() { git diff HEAD; }; f",
+        "f() { git diff HEAD; }; f 2>&1",
+        "f() { git log --stdin; }; f </dev/null",
+        "eval git diff HEAD 2>&1",
+        "eval echo hi >out.txt; git diff HEAD",
+        "eval 'f() { git diff HEAD; }'; f 2>&1",
+        "eval 'echo hi'; git log -1",
+        "{ git log -1; } 2>&1",
+        "{ echo hi; } >out.txt; git log -1",
+        "coproc { git log -1; } 2>&1",
+        "exec </dev/null; git log --stdin",
+        "exec 2>&1; git log -1",
+        "exec >out.txt; echo hi",
+        "exec echo hi >out.txt; git log -1",
+        ">out.txt; git log -1",
+        "echo 'exec <.env'; git log --stdin",
+        "echo $(gh pr list) >out.txt",
+        "<(gh run list) >out.txt",
+        "git log --stdin <revs.txt",
+        _nested_traps(4, "true") + "; git log -1",
+    ],
+)
+def test_a_redirection_that_reaches_no_gated_command_is_left_alone(
+    command: str,
+) -> None:
+    """Descriptor copies, `</dev/null` and a body that runs nothing gated pass."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_a_trap_nested_too_deep_names_the_builtin() -> None:
+    """The refusal says which builtin nests, so the reader knows what to split."""
+
+    completed = _run(_payload(_nested_traps(5, "true") + "; git log -1"))
+    assert completed.returncode == 2
+    assert "`trap` nests deeper than this hook reads" in completed.stderr
+
+
+def test_a_stray_closing_paren_does_not_crash_the_hook() -> None:
+    """A `)` with nothing open is a separator, not an index into an empty stack.
+
+    An exception exits 1, and Claude Code then runs the command unchecked.
+    """
+
+    completed = _run(_payload("git log -1 )"))
+    assert completed.returncode in (0, 2), completed.stderr
+    assert "Traceback" not in completed.stderr
 
 
 @pytest.mark.parametrize(
@@ -4232,9 +4380,44 @@ _CORPUS: tuple[_Row, ...] = (
     _Row(
         "options",
         "git -c branch.unsafe.merge=x status",
+        _REFUSED,
+        "every -c is refused now, not only a key in the safe section, since "
+        "which keys name a program is not modelled (#796)",
+    ),
+    _Row(
+        "options",
+        "git -c diff.external=/tmp/evil diff",
+        _REFUSED,
+        "diff.external names a program git runs for every changed path, "
+        "set for one command by -c",
+    ),
+    _Row(
+        "options",
+        "git -c DIFF.EXTERNAL=/tmp/evil diff",
+        _REFUSED,
+        "git reads the key in any case, so the capitalised spelling runs "
+        "the same program",
+    ),
+    _Row(
+        "options",
+        "git -c core.fsmonitor=/tmp/evil status",
+        _REFUSED,
+        "core.fsmonitor names a program git status runs to list changed "
+        "files, set for one command by -c",
+    ),
+    _Row(
+        "options",
+        "git --config-env=core.fsmonitor=V status",
+        _REFUSED,
+        "--config-env sets the same key from a variable, attached spelling, "
+        "so status runs the program V names",
+    ),
+    _Row(
+        "options",
+        "git log -c -1",
         _ALLOWED,
-        "only a key in the safe section is refused, not one whose name merely "
-        "contains safe. further along",
+        "a -c after the subcommand is git log's combined diff option, not "
+        "the global option that sets config",
     ),
     _Row(
         "options",
@@ -5463,8 +5646,8 @@ def test_no_allow_rule_reaches_a_redirection_written_after_a_group() -> None:
     `{ git log --stdin; } <.env` write and read the same files as the refused
     `git diff HEAD >custom_components/sensi/client.py` and
     `git log --stdin <.env`, but the redirection stands outside the git
-    command, and the gate does not charge it to git (#272). It does not need
-    to while nothing here reaches those strings: Claude Code asks before it
+    command. The gate did not charge it to git (#272) and does now (#796),
+    and Claude Code is the first layer: it asks before it
     runs any command that contains a subshell or a brace group, whatever the
     allow rows say about the command inside ("Contains subshell", "Contains
     compound_statement"). Checked on 2.1.273 and 2.1.280 with
@@ -5487,9 +5670,9 @@ def test_no_allow_rule_reaches_a_redirection_written_after_a_group() -> None:
     ]
     assert reaching == [], (
         f"{reaching} can let a command that contains a subshell, a brace group or "
-        "an if/for/while compound run with no prompt, and the gate does not charge "
-        "a redirection written after the group to the command inside it. Teach the "
-        "gate that before adding the row."
+        "an if/for/while compound run with no prompt. The gate charges a redirection "
+        "written after the group to the command inside it (#796), but Claude Code's "
+        "own prompt is the first layer; keep it before adding the row."
     )
 
 

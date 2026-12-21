@@ -227,7 +227,9 @@ Each rests on a documented property of the permission matcher, not on a guess:
   ruling on atomic-image-builder#772 is that a gate refuses the protected
   action however it is reached, as for the brace-built names below; see
   `_names_another_repository`. `GIT_DIR=` in front of git is the assignment
-  refused above. The other `-c` keys stay decided as not reachable here.
+  refused above. Every other `-c` / `--config-env` key is refused as well,
+  since `diff.external` and `core.fsmonitor` name a program themselves (the
+  shared corpus rows `config-override-*`).
 
 A brace-built command name (`{,git} diff`) begins `{,git}` and matches no
 allow row either, and was once decided here as not reachable with them. It is
@@ -611,10 +613,12 @@ _NAMED_REPOSITORY = frozenset({"--git-dir", "--work-tree", "--bare"})
 # `-c KEY=VALUE` and `--config-env KEY=ENVVAR` set config for one command, at
 # the same level as the `GIT_CONFIG_*` variables of the settings file, and the
 # later value wins: `git -c safe.bareRepository=all -C evil log -p` ran the
-# program too. git reads section names in any case, so a key in the `safe`
-# section is refused however it is capitalised.
+# program too. Other keys name a program for git to run as readily:
+# `git -c diff.external=/tmp/evil diff` and `git -c core.fsmonitor=/tmp/evil
+# status` run /tmp/evil, in any case of the key (the shared corpus rows
+# `config-override-*`). Which keys are safe is not modelled, so every `-c`
+# and `--config-env` among git's global options is refused.
 _CONFIG_OPTIONS = frozenset({"-c", "--config-env"})
-_SAFE_SECTION = "safe."
 
 # git's global options that take their value as the next word, so the walk in
 # `_global_override` steps over the value instead of reading it as the
@@ -2037,8 +2041,8 @@ def _global_override(options: list[str]) -> str | None:
 
     That is `--git-dir`, `--work-tree` or `--bare`, `--shallow-file` (which
     reads a file rather than naming a repository), or a `-c` /
-    `--config-env` that sets a key in the `safe` section. The walk stops at
-    the first word that is not an option, which is the subcommand.
+    `--config-env`, whatever key it sets. The walk stops at the first word
+    that is not an option, which is the subcommand.
     """
 
     index = 0
@@ -2046,17 +2050,11 @@ def _global_override(options: list[str]) -> str | None:
         word = options[index]
         if not word.startswith("-"):
             return None
-        name, _, attached = word.partition("=")
+        name = word.partition("=")[0]
         if name in _NAMED_REPOSITORY or name in _READS_A_FILE:
             return name
-        if word in _CONFIG_OPTIONS:
-            key = next(iter(options[index + 1 :]), "")
-        elif name == "--config-env":
-            key = attached
-        else:
-            key = ""
-        if key.lower().startswith(_SAFE_SECTION):
-            return f"{name} {key}"
+        if name in _CONFIG_OPTIONS:
+            return name
         index += 2 if word in _GIT_VALUE_OPTIONS else 1
     return None
 
@@ -2947,6 +2945,214 @@ def _eval_segments(
     return found, inner_words
 
 
+# The compound commands a redirection can be written after, by the reserved
+# word that opens each and the one that closes it. A `(` subshell closes at
+# its `)`.
+_GROUP_CLOSERS = {
+    "{": "}",
+    "if": "fi",
+    "while": "done",
+    "until": "done",
+    "for": "done",
+    "select": "done",
+    "case": "esac",
+}
+# The reserved words that stand in front of a command without being its name.
+_COMMAND_LEADERS = frozenset({"then", "do", "else", "elif", "!", "time"})
+# The builtins whose operand is a command line this shell runs: `eval` at
+# once, `trap` when the signal comes (`DEBUG` before every later command).
+_STRING_RUNNERS = frozenset({"eval", "trap"})
+
+_Unit = tuple[list[str] | None, list[str], list[str]]
+
+
+def _compound_parts(
+    words: list[str],
+    masked: list[str],
+    found: tuple[dict[str | None, list[str]], list[_Unit], list[str]],
+    depth: int,
+) -> None:
+    """Collect the groups, function bodies and simple commands of a command line.
+
+    `found` is filled in place: the body of each function by its name, one
+    unit per simple command or group, and every word read. A unit is the
+    group's body (None for a simple command) with the words and twins that
+    follow its closing word, which is where its redirections stand:
+    `{ git diff HEAD; } >.env` is the body `git diff HEAD ;` and the words
+    `> .env`. A function is `NAME ()` or `function NAME` before a compound
+    body, `{ ...; }` or another. The command line `eval` or `trap` runs is
+    read the same way, so a function defined there is called later.
+    """
+
+    functions, units, every = found
+    every.extend(words)
+    # Words and twins that do not pair up raise ValueError, which the caller
+    # refuses.
+    pairs = list(zip(words, masked, strict=True))
+    # Each open compound: the word that closes it, where its body starts, the
+    # function it is the body of, and for a `$(`, `<(` or `>(` the command
+    # around it, which goes on after the `)`.
+    stack: list[tuple[str, int, str | None, tuple | None]] = []
+    command: list[str] = []
+    twins: list[str] = []
+    tail: tuple[list[str], str | None] | None = None
+    name: str | None = None
+    position = True
+
+    def close() -> None:
+        """End the command read so far, and read what an eval or trap runs."""
+
+        nonlocal command, twins, tail
+        if tail is not None:
+            body, owner = tail
+            units.append((body, command, twins))
+            functions[owner] = body
+        else:
+            units.append((None, command, twins))
+            runs = _command_words(command)[0]
+            if runs and runs[0] in _STRING_RUNNERS:
+                operands = runs[1:]
+                while operands and operands[0].startswith("-"):
+                    operands = operands[1:]
+                if runs[0] == "trap":
+                    operands = operands[:1]
+                if depth >= _MAX_STRING_DEPTH:
+                    raise _Unreadable(
+                        f"`{runs[0]}` nests deeper than this hook reads "
+                        f"({_MAX_STRING_DEPTH} deep). Run the commands on their own."
+                    )
+                text = _drop_quote_dollars(
+                    _newlines_to_separators(
+                        _join_continuations(_strip_comments(" ".join(operands)))
+                    )
+                )
+                _compound_parts(_lex(text), _lex(_mask_quotes(text)), found, depth + 1)
+        command, twins, tail = [], [], None
+
+    index = 0
+    while index < len(pairs):
+        word, twin = pairs[index]
+        index += 1
+        if (
+            twin == "("
+            and masked[index : index + 1] == [")"]
+            and (name or len(command) == 1)
+        ):
+            # `NAME ()`, or `function NAME ()`: the body opens next.
+            name = name or " ".join(command)
+            command, twins, position = [], [], True
+            index += 1
+        elif twin == "(" or twin in _PROCESS_SUBSTITUTION:
+            subshell = twin == "(" and position
+            around = None if subshell else (command, twins, tail)
+            stack.append((")", index, name, around))
+            command, twins, tail, name, position = [], [], None, None, True
+        elif stack and twin == stack[-1][0] and (position or twin == ")"):
+            _closer, start, owner, around = stack.pop()
+            close()
+            if around is None:
+                tail = (words[start : index - 1], owner)
+            else:
+                command, twins, tail = around
+            position = False
+        elif twin in _SEPARATORS or not twin.strip(";&|"):
+            # A `)` that closes nothing here ends a `case` pattern.
+            close()
+            position = True
+        elif not position:
+            command.append(word)
+            twins.append(twin)
+        elif twin in _GROUP_CLOSERS:
+            stack.append((_GROUP_CLOSERS[twin], index, name, None))
+            name = None
+        elif twin == "function":
+            name = " ".join(words[index : index + 1])
+            index += 1
+        elif twin == "coproc":
+            # Step over the NAME bash takes only before a compound command.
+            index += masked[index + 1 : index + 2] in (["{"], ["("])
+        elif twin not in _COMMAND_LEADERS:
+            command.append(word)
+            twins.append(twin)
+            position = False
+    close()
+
+
+def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> bool:
+    """Whether `words` run git, a gated allow row or a guarded command line.
+
+    A function they call counts by its body, and so does one that body calls,
+    however deep: `f() { g; }; g() { git diff HEAD; }; f >.env` runs git.
+    """
+
+    pending, seen, guarded = [words], set(), False
+    while pending and not guarded:
+        body = pending.pop()
+        guarded = (
+            _runs_git(body)
+            or _gated_row(body, range(len(body))) is not None
+            or any(_command_strings(word) for word in body)
+        )
+        for word in body:
+            if word in functions and word not in seen:
+                seen.add(word)
+                pending.append(functions[word])
+    return guarded
+
+
+def _compound_redirection(words: list[str], masked: list[str]) -> str | None:
+    """Return why a redirection bash applies to a whole compound is refused.
+
+    A redirection written after a group, a subshell, an `if`, a loop or a
+    `case` applies to every command inside it, one written after a call
+    applies to the function's body, and one written after an `eval` applies
+    to the command line eval runs. None of them stands in the segment of the
+    git command it reaches, so the per-segment checks never charged it to
+    git: `{ git diff HEAD; } >.env`, `f() { git diff HEAD; }; f >.env` and
+    `eval 'git log --stdin' <.env` wrote or read .env with no prompt in
+    bypass and auto modes (the shared corpus rows `grouped-redirect-*`,
+    `function-call-redirect-*` and `eval-redirect-*`). A bare `exec` with a
+    redirection rewires the shell itself, so every later command reads or
+    writes that file: `exec <.env; git log --stdin` prints a line of .env.
+    Any writing redirection, and any `<` but `</dev/null`, is refused there
+    when what it reaches runs git, a gated allow row or a command line that
+    names one. `2>&1` and `</dev/null` pass.
+    """
+
+    functions: dict[str | None, list[str]] = {}
+    units: list[_Unit] = []
+    every: list[str] = []
+    _compound_parts(words, masked, (functions, units, every), 0)
+    for body, command, twins in units:
+        writes = _writing_redirection(command)
+        redirect = writes or _reading_redirection(command, twins, True)
+        if redirect is None:
+            continue
+        runs, wrappers, _assigned = _command_words(command)
+        if not runs and "exec" in wrappers and _runs_guarded(every, functions):
+            return (
+                f"Blocked: `exec {redirect}` with no command rewires this shell, "
+                "so every later command of the string reads or writes that "
+                "file: `exec <.env; git log --stdin` prints a line of .env "
+                "past the Read deny rows. Only `exec </dev/null` and descriptor "
+                "copies such as `exec 2>&1` pass. Put the file on no command, or "
+                "run git in a call of its own."
+            )
+        if runs and (runs[0] in functions or runs[0] == "eval"):
+            body = runs
+        if body is not None and _runs_guarded(body, functions):
+            return (
+                f"Blocked: {redirect} is written after a group, a function call "
+                "or an `eval`, and bash applies it to every command inside, git "
+                "included: `{ git diff HEAD; } >.env`, `f() { git diff HEAD; }; "
+                "f >.env` and `eval 'git log --stdin' <.env` write or read the "
+                "file as `git diff HEAD >.env` does. Any writing redirection and "
+                "any `<` but `</dev/null` is refused there. Put the redirection "
+                "on no command that runs git, or read the output instead."
+            )
+    return None
+
+
 def _is_outside_checkout(cwd: object) -> bool:
     """Whether the payload's `cwd` names a directory outside the checkout.
 
@@ -3483,7 +3689,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 "work tree outright, which the setting allows by design, and "
                 "-c / --config-env safe.* overrides the setting for one "
                 "command: `git --git-dir=evil log -p` runs the planted "
-                "program. --shallow-file makes git read a file of its choosing "
+                "program. Any other -c / --config-env key can name a program "
+                "itself: `git -c diff.external=/tmp/evil diff` and `git -c "
+                "core.fsmonitor=/tmp/evil status` run /tmp/evil, so every one "
+                "is refused. --shallow-file makes git read a file of its choosing "
                 "and print the first line it cannot parse: `git --shallow-file "
                 ".env log -1` prints a line of .env (#713). Run git from the "
                 "checkout without the option (#699).",
@@ -3555,6 +3764,14 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 file=sys.stderr,
             )
             return 2
+
+    try:
+        compound = _compound_redirection(words, masked)
+    except (_Unreadable, ValueError) as unreadable:
+        compound = f"Blocked: {unreadable}"
+    if compound is not None:
+        print(compound, file=sys.stderr)
+        return 2
 
     if not _runs_gated_git(words):
         return 0
