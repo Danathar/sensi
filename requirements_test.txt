@@ -7,6 +7,13 @@
 -r requirements_component.txt
 
 pytest-homeassistant-custom-component==0.13.364
+# Transitive of the pin above, pinned because Home Assistant only asks for
+# habluetooth>=4.0 and 10.0.0 renamed recover_adapter to
+# recover_adapter_with_result, while pytest-homeassistant-custom-component
+# 0.13.364 still patches habluetooth.util.recover_adapter: every test then
+# errors in its bluetooth fixture. Drop this when the pinned plugin moves to a
+# release that patches the new name.
+habluetooth==9.0.0
 # The pinned nightly leg uses this file. Keep its coverage runner fixed while
 # the separate latest-Home-Assistant leg deliberately upgrades pytest-cov.
 pytest-cov==7.1.0

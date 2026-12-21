@@ -42,7 +42,7 @@ jobs:
       - name: Record resolved versions
         run: |
           pip list --format=freeze \
-            | grep -iE '^(homeassistant|pytest-cov|pytest-homeassistant-custom-component|python-socketio|ruff)=' \
+            | grep -iE '^(homeassistant|pytest-cov|pytest-homeassistant-custom-component|python-socketio|ruff|habluetooth)=' \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Lint and format

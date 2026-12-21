@@ -51,7 +51,7 @@ jobs:
           pip install -r requirements_test.txt
 
       - name: Record resolved versions
-        run: pip list --format=freeze | grep -iE '^(homeassistant|pytest|pytest-cov|pytest-homeassistant-custom-component|python-socketio)=' || true
+        run: pip list --format=freeze | grep -iE '^(homeassistant|pytest|pytest-cov|pytest-homeassistant-custom-component|python-socketio|habluetooth)=' || true
 
       # Coverage is measured and enforced by coverage-gate.yml; this job is
       # the fast signal for "do the tests pass".

@@ -441,3 +441,15 @@ line: 1829
 original: names.extend(_arithmetic_names(rest[1:]))
 mutant: names.extend(_arithmetic_names(rest[0:]))
 reason: equivalent; rest[0] is the `:`, which is no part of a name
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 3058
+original: tail = (words[start : index - 1], owner)
+mutant: tail = (words[start : index - 0], owner)
+reason: equivalent; the extra word is the closing `)`, `}`, `fi`, `done` or `esac`, which runs nothing and names no function
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 2991
+original: pairs = list(zip(words, masked, strict=True))
+mutant: pairs = list(zip(words, masked, strict=False))
+reason: equivalent; words and masked are lexed from the same text, so they are always the same length and zip stops at the same place either way

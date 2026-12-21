@@ -90,6 +90,16 @@ supply-chain concern.
   standard input or from `-a FILE`, so the operands are not in the string the
   hook reads, and a `:*` rule matches `xargs <prefix>` as readily as
   `<prefix>`.
+  A redirection written after a group, a subshell, an `if`, a loop or a
+  `case` applies to every command inside it, one written after a function
+  call applies to the function's body, and one written after an `eval`
+  applies to what eval runs. So `{ git diff HEAD; } >.env`,
+  `f() { git diff HEAD; }; f >.env` and `eval 'git log --stdin' <.env` are
+  refused when what the redirection reaches runs git or an allow-listed
+  command; any writing redirection and any `<` but a read from the null
+  device counts there. A bare `exec` with a redirection rewires the shell for
+  every later command, so `exec <.env; git log --stdin` is refused too, also when an
+  `eval` or a `trap` runs the `exec`. `exec </dev/null` and `2>&1` pass.
   An assignment written before the command name is part of the string the
   rule matches as well, and git reads the names of programs to run out of its
   environment: `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` runs `prog` once
@@ -148,7 +158,10 @@ supply-chain concern.
   the textconv program that folder's config names. Three things undo
   it, and the hook refuses each. Overriding it for one command: `-c` or
   `--config-env` with a key in the `safe` section, in any case, as in
-  `git -c safe.bareRepository=all log -p`. Naming a repository outright, which
+  `git -c safe.bareRepository=all log -p`. Every other `-c` and
+  `--config-env` is refused as well, because a key such as
+  `-c diff.external=PROG` or `-c core.fsmonitor=PROG` names a program for git
+  to run (`git -c diff.external=/tmp/evil diff`). Naming a repository outright, which
   the setting allows by design: `--git-dir` in either spelling, `--work-tree`
   and `--bare`. Taking the settings out of git's environment, so that the
   `GIT_CONFIG_*` variables are gone when git starts: `unset`, `export -n` and
