@@ -268,8 +268,10 @@ def test_a_path_with_a_nul_byte_is_refused(command: str, fragment: str) -> None:
         # git accepts unambiguous abbreviations; the gate matches by prefix so
         # it does not have to know which ones git accepts this version.
         ("git diff --o=/tmp/x", "--o"),
-        # git -c key=value diff: the subcommand is not the first non-option.
-        ("git -c core.pager=cat diff --no-index a b", "--no-index"),
+        # git --no-pager diff: the subcommand is not the first non-option.
+        ("git --no-pager diff --no-index a b", "--no-index"),
+        # Every `-c` is refused ahead of the subcommand, whatever its key.
+        ("git -c core.pager=cat diff --no-index a b", "git -c"),
         # Git enters --no-index mode implicitly when a path points outside the
         # working tree, even when the option is omitted.
         ("git diff secrets.yaml /dev/null", "/dev/null"),
@@ -1025,6 +1027,10 @@ def test_a_redirection_after_a_group_call_or_eval_is_refused(command: str) -> No
         "<(gh run list) >out.txt",
         "git log --stdin <revs.txt",
         _nested_traps(4, "true") + "; git log -1",
+        # An option or `--` before the string is stepped over, not looped on.
+        "eval -- 'echo hi'; git log -1",
+        "trap -- ':' EXIT; git log -1",
+        "trap -- 'echo hi' EXIT; git log -1",
     ],
 )
 def test_a_redirection_that_reaches_no_gated_command_is_left_alone(

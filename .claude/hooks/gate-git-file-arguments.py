@@ -3016,17 +3016,21 @@ def _compound_parts(
                     operands = operands[1:]
                 if runs[0] == "trap":
                     operands = operands[:1]
-                if depth >= _MAX_STRING_DEPTH:
-                    raise _Unreadable(
-                        f"`{runs[0]}` nests deeper than this hook reads "
-                        f"({_MAX_STRING_DEPTH} deep). Run the commands on their own."
+                if " ".join(operands).strip():
+                    if depth >= _MAX_STRING_DEPTH:
+                        raise _Unreadable(
+                            f"`{runs[0]}` nests deeper than this hook reads "
+                            f"({_MAX_STRING_DEPTH} deep). Run the commands on "
+                            "their own."
+                        )
+                    text = _drop_quote_dollars(
+                        _newlines_to_separators(
+                            _join_continuations(_strip_comments(" ".join(operands)))
+                        )
                     )
-                text = _drop_quote_dollars(
-                    _newlines_to_separators(
-                        _join_continuations(_strip_comments(" ".join(operands)))
+                    _compound_parts(
+                        _lex(text), _lex(_mask_quotes(text)), found, depth + 1
                     )
-                )
-                _compound_parts(_lex(text), _lex(_mask_quotes(text)), found, depth + 1)
         command, twins, tail = [], [], None
 
     index = 0
