@@ -83,7 +83,11 @@ _SHELL_STEPS = (
 #   pytest-asyncio          the `=` after the name in the pattern
 #   types-homeassistant     the `^` anchor
 #   ruff-lsp                the `=` after the name in the pattern
+#
+# habluetooth is a real pin of the pinned leg, so it is also in
+# `_PINNED_EXPECTED` below.
 _FREEZE_LISTING = """aiohttp==3.13.2
+habluetooth==9.0.0
 homeassistant==2026.9.1
 homeassistant-frontend==20260903.0
 pytest==9.1.2
@@ -98,6 +102,7 @@ voluptuous==0.15.2
 """
 
 _PINNED_EXPECTED = [
+    "habluetooth==9.0.0",
     "homeassistant==2026.9.1",
     "pytest-cov==7.1.0",
     "pytest-homeassistant-custom-component==0.13.364",
@@ -105,9 +110,11 @@ _PINNED_EXPECTED = [
     "ruff==0.14.4",
 ]
 
-# The advance-warning leg records only the two releases it exists to warn
-# about: the Home Assistant it resolved and the harness that pulled it in.
+# The advance-warning leg records the two releases it exists to warn about
+# (the Home Assistant it resolved and the harness that pulled it in) and the
+# one transitive it holds back, because a red leg is unreadable without it.
 _LATEST_EXPECTED = [
+    "habluetooth==9.0.0",
     "homeassistant==2026.9.1",
     "pytest-homeassistant-custom-component==0.13.364",
 ]
@@ -716,6 +723,33 @@ def test_the_latest_leg_installs_the_pinned_ruff_the_suite_runs(
 
     assert result.returncode == 0, result.stderr
     assert ["pip", "install", pin] in result.calls_to("pip")
+
+
+def test_the_latest_leg_holds_habluetooth_at_the_repository_pin_after_the_upgrade(
+    tmp_path: Path, stubs: Path, workspace: Path
+) -> None:
+    """The newest harness patches a name habluetooth 10 removed (#799, #800).
+
+    `pip install --upgrade` of the harness resolves the newest habluetooth,
+    and every test then errors in the bluetooth fixture, so this leg would stay
+    red for a reason that is not Home Assistant. The pin from
+    `requirements_test.txt` is installed on its own, and after the upgrade so
+    that it wins over what the upgrade resolved.
+    """
+
+    (pin,) = [
+        line
+        for line in _TEST_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("habluetooth==")
+    ]
+
+    result = _run(*_LATEST_INSTALL, tmp_path=tmp_path, stubs=stubs, workspace=workspace)
+
+    assert result.returncode == 0, result.stderr
+    calls = result.calls_to("pip")
+    assert ["pip", "install", pin] in calls
+    upgrade = next(call for call in calls if "--upgrade" in call)
+    assert calls.index(["pip", "install", pin]) > calls.index(upgrade)
 
 
 def test_the_latest_record_step_writes_only_to_the_job_summary(
