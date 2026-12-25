@@ -699,6 +699,51 @@ async def test_humidification_switch_round_trip(
     await sensi_backend.shutdown()
 
 
+async def test_humidification_with_step_0_sends_the_target_unrounded(
+    hass: HomeAssistant,
+    sensi_backend: FakeSensiBackend,
+    stored_credentials: None,
+    enable_custom_integrations: None,
+) -> None:
+    """A reported step of 0 still sends the command, and a refusal is raised."""
+    sensi_backend.devices[ICD_ID]["capabilities"]["humidity_control"] = {
+        "humidification": {"step": 0, "min": 5, "max": 50, "types": ["humidifier"]},
+    }
+    sensi_backend.devices[ICD_ID]["state"]["humidity_control"]["humidification"][
+        "target_percent"
+    ] = 33
+
+    entry = MockConfigEntry(
+        domain=SENSI_DOMAIN,
+        data={CONFIG_REFRESH_TOKEN: "e2e_refresh_token"},
+        unique_id="e2e_user",
+        title="Sensi Thermostat",
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    await hass.services.async_call(
+        "switch", SERVICE_TURN_ON, {ATTR_ENTITY_ID: HUMIDIFICATION}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+    assert sensi_backend.last_emitted("set_humidification") == {
+        "icd_id": ICD_ID,
+        "value": {"enabled": "on", "target_percent": 33},
+    }
+    assert hass.states.get(HUMIDIFICATION).state == STATE_ON
+
+    sensi_backend.acks["set_humidification"] = ("rejected",)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "switch", SERVICE_TURN_OFF, {ATTR_ENTITY_ID: HUMIDIFICATION}, blocking=True
+        )
+    assert hass.states.get(HUMIDIFICATION).state == STATE_ON
+
+    await sensi_backend.shutdown()
+
+
 async def test_coordinator_refresh_reconnects_and_picks_up_new_state(
     hass: HomeAssistant,
     sensi_entry: MockConfigEntry,

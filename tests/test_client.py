@@ -164,6 +164,11 @@ class TestRoundHumidity:
         # humidity=22, current=20, step=1 -> rounded to 22 != 20, return 22
         assert round_humidity(22, 20, 1) == 22
 
+    def test_step_1_still_rounds(self):
+        """A step of 1 is rounded to, unlike a step of 0."""
+        # Only a fractional value can tell the two apart at step=1.
+        assert round_humidity(22.4, 20, 1) == 22
+
     # Edge cases at boundaries
     def test_edge_case_minimum_humidity(self):
         """Test at minimum humidity levels."""
@@ -696,6 +701,25 @@ class TestHumidification:
                 assert response.data == mock_response
             else:
                 assert response.data is None
+
+    async def test_async_set_humidification_with_step_0_does_not_round(
+        self, mock_device_with_humidification, mock_coordinator
+    ) -> None:
+        """A thermostat reporting step 0 must not divide by it."""
+
+        device = mock_device_with_humidification
+        device.capabilities.humidity_control.humidification.step = 0
+
+        with patch.object(
+            mock_coordinator.client, "_async_invoke_setter"
+        ) as mock_async_invoke_setter:
+            mock_async_invoke_setter.return_value = ActionResponse(None, "")
+
+            await mock_coordinator.client.async_set_humidification(device, True, 33)
+
+            request = mock_async_invoke_setter.call_args.args[1]
+            assert request["value"]["target_percent"] == 33
+            assert device.state.humidity_control.humidification.target_percent == 33
 
     @pytest.mark.parametrize(
         ("enabled"),

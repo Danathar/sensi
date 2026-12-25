@@ -1618,6 +1618,10 @@ def extract_icd_id(data: dict) -> str:
 def round_humidity(humidity: int, current_humidity: int, step: int) -> int:
     """Return the rounded target humidity value."""
 
+    # A thermostat can report a step of 0; there is nothing to round to then.
+    if step <= 0:
+        return humidity
+
     # e.g. 12 -> 10, 14 -> 15, 17 -> 15, 20 -> 20
     rounded_to_nearest_5 = step * round(humidity / step)
 
