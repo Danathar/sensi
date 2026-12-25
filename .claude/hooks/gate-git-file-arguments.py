@@ -2948,6 +2948,19 @@ _LAUNCHERS = frozenset(
     | {"unshare", "nsenter", "strace"}
 )
 
+# The options of each wrapper whose value is the next word: a short one that
+# ends its cluster, or a long one with no `=`, abbreviated or not. `env -S` is
+# left out because its value is the command line env runs.
+_WRAPPER_VALUE_OPTIONS = {
+    "env": re.compile(r"-[i0v]*[uCa]|--(u|c|a)[a-z0-9-]*"),
+    "exec": re.compile(r"-[cl]*a"),
+    "nice": re.compile(r"-n|--a[a-z]*"),
+    "stdbuf": re.compile(r"-[ioe]|--[ioe][a-z]*"),
+    "time": re.compile(r"-[apqv]*[fo]|--[fo][a-z]*"),
+    "timeout": re.compile(r"-[fpv]*[ks]|--[ks][a-z-]*"),
+    "xargs": re.compile(r"-[0oprtx]*[adEILnPs]|--(a|d|process|max-[apc])[a-z-]*"),
+}
+
 
 def _is_program(word: str, programs: frozenset[str]) -> bool:
     """Whether bash can run one of `programs` from the word `word`.
@@ -2986,6 +2999,41 @@ def _expanded_program(segment: list[str]) -> bool:
     return False
 
 
+def _wrapped_expansion(words: list[str], wrapper: str) -> bool:
+    """Whether the program `wrapper` starts from `words` is named by an expansion.
+
+    Steps over the wrapper's options with their values, the time limit of
+    `timeout`, and assignments, so `env -u X $SHELL` counts and the argument in
+    `xargs grep "$PATTERN"` does not. A wrapper started by a wrapper is read the
+    same way. Behind a launcher, whose options are not listed, any expansion
+    counts.
+    """
+
+    name = _wrapper_name(wrapper)
+    limit = name == "timeout"
+    rest = list(words)
+    while rest:
+        word = rest.pop(0)
+        if word.startswith("-"):
+            takes_value = _WRAPPER_VALUE_OPTIONS.get(name)
+            if takes_value is not None and takes_value.fullmatch(word):
+                del rest[:1]
+        elif _ASSIGNMENT.match(word):
+            continue
+        elif limit:
+            limit = False
+        elif _WRAPPER_NUMBER.fullmatch(word):
+            continue  # `timeout $OPTIONS 5 $SHELL`: the limit after an expansion
+        elif _wrapper_name(word) in _COMMAND_WRAPPERS:
+            name = _wrapper_name(word)
+            limit = name == "timeout"
+        elif _wrapper_name(word) in _LAUNCHERS:
+            return any("$" in later or "`" in later for later in rest)
+        else:
+            return "$" in word or "`" in word
+    return False
+
+
 def _reads_commands_from_input(
     segment: list[str], twins: list[str], piped: bool
 ) -> bool:
@@ -2999,19 +3047,17 @@ def _reads_commands_from_input(
     if not (piped or any(twin.startswith("<") for twin in twins)):
         return False
     words, wrappers, _assigned = _command_words(segment)
-    if _expanded_program(segment) or any(
-        _is_program(word, _INPUT_PROGRAMS) for word in words[:1]
-    ):
+    if wrappers:
+        expanded = _wrapped_expansion(words, wrappers[-1])
+    else:
+        expanded = _expanded_program(segment)
+    if expanded or any(_is_program(word, _INPUT_PROGRAMS) for word in words[:1]):
         return True
     if not (wrappers or (words and _wrapper_name(words[0]) in _LAUNCHERS)):
         return False
     # Behind a wrapper the shell may follow an option's value (`env -u X
     # bash`). `.` and `source` are left out: there `.` is a folder (`find .`).
-    return any(
-        _is_program(word, _INPUT_PROGRAMS - {".", "source"})
-        or (wrappers and ("$" in word or "`" in word))
-        for word in words
-    )
+    return any(_is_program(word, _INPUT_PROGRAMS - {".", "source"}) for word in words)
 
 
 def _expansion_takes_a_string(words: list[str]) -> bool:
