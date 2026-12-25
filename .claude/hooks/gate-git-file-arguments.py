@@ -1302,14 +1302,17 @@ def _punctuation_pieces(run: str) -> list[str]:
     return pieces
 
 
-def _segments(words: list[str], masked: list[str]) -> list[tuple[list[str], list[str]]]:
+def _segments(
+    words: list[str], masked: list[str], piped: set[int] | None = None
+) -> list[tuple[list[str], list[str]]]:
     """Split the words into simple commands at the separators bash honours.
 
     `masked` is the same list lexed from `_mask_quotes`; a word is a separator
     only when its masked twin is, so a quoted `;` or `|` stays a word of its
     command. Each segment is returned with its twins in the same order, so a
     check that needs to know what bash would quote can read the twin of the
-    word it is judging.
+    word it is judging. `piped`, when given, collects the `id` of the word list
+    of each segment whose standard input is a pipe.
     """
 
     found: list[tuple[list[str], list[str]]] = [([], [])]
@@ -1341,7 +1344,16 @@ def _segments(words: list[str], masked: list[str]) -> list[tuple[list[str], list
             found.append(outer.pop())
             continue
         if twin in _SEPARATORS or (twin and set(twin) <= set(";&|")):
+            # An empty segment passes the pipe on: `| (bash)`, and a newline
+            # after the `|`, which arrives here as a `;`.
+            carried = (
+                piped is not None and not found[-1][0] and id(found[-1][0]) in piped
+            )
             found.append(([], []))
+            if piped is not None and (
+                carried or (twin.startswith("|") and twin != "||")
+            ):
+                piped.add(id(found[-1][0]))
             continue
         found[-1][0].append(word)
         found[-1][1].append(twin)
@@ -2095,7 +2107,7 @@ def _drops_settings_env(segment: list[str]) -> bool:
     return False
 
 
-def _clears_settings_env(segment: list[str]) -> str | None:
+def _clears_settings_env(segment: list[str], fed: bool = False) -> str | None:
     """Return the `env` or `exec` option that starts git without the settings env.
 
     `env -i` / `--ignore-environment` / a bare `-` start the command with an
@@ -2103,13 +2115,15 @@ def _clears_settings_env(segment: list[str]) -> str | None:
     name start it without that name, and bash's `exec -c` runs it with an
     empty environment. Only an `env` or `exec` with a git word, or a string
     a shell runs, after it is read, so `git log -S env` is not a wrapper.
+    `fed` says the segment is a shell reading commands from its input, which
+    counts the same.
     """
 
     for index, word in enumerate(segment):
         name = _wrapper_name(word)
         after = segment[index + 1 :]
         if name not in ("env", "exec") or not (
-            _runs_git(after) or _before_a_run_string(after) is not None
+            fed or _runs_git(after) or _before_a_run_string(after) is not None
         ):
             continue
         reader = _env_clears_settings if name == "env" else _exec_clears_settings
@@ -2879,14 +2893,77 @@ def _spelled_strings(word: str) -> list[str]:
     return [text for text in texts if _names_guarded(text)]
 
 
-# The shells that take `-a` and `-o allexport` as options of their own.
-_SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
+# The shells that take `-a` and `-o allexport` as options of their own, or are
+# near enough to be read as one.
+_SHELLS = frozenset(
+    {"bash", "rbash", "sh", "dash", "ash", "zsh", "ksh", "mksh", "fish", "csh", "tcsh"}
+)
 # The programs and builtins that run a string they are given, in the
 # environment they were started with. Text handed to any other command
 # (`LC_ALL=C grep 'git diff' docs`) is not run, so it is not read here.
 _STRING_PROGRAMS = _SHELLS | frozenset(
     {"eval", "trap", "script", "su", "runuser", "flock", "watch"}
 )
+# The programs that run what they read from standard input. `.` and `source`
+# do when the file they are given is /dev/stdin.
+_INPUT_PROGRAMS = _SHELLS | frozenset({"script", "su", "runuser", ".", "source"})
+
+
+def _is_program(word: str, programs: frozenset[str]) -> bool:
+    """Whether bash can run one of `programs` from the word `word`.
+
+    By name, as the end of a path, or as a wildcard or brace spelling of it
+    (`/bin/b?sh`), as `_glob_names` reads the guarded names.
+    """
+
+    for form in _brace_forms(word) or [word]:
+        name = _wrapper_name(form)
+        if name in programs:
+            return True
+        if _GLOB.isdisjoint(name) or not name.strip("*?"):
+            continue
+        pattern = _GLOB_BRACKET.sub("?", name)
+        if any(fnmatch.fnmatchcase(program, pattern) for program in programs):
+            return True
+    return False
+
+
+def _expanded_program(segment: list[str]) -> bool:
+    """Whether the program `segment` runs is named by an expansion.
+
+    `$SHELL -c`, `"$BASH" -c` and `$(command -v bash) -c` can each be a shell,
+    so they are read as one. Only the command word is asked, or behind a
+    wrapper the first word after the wrapper's options and numbers.
+    """
+
+    if segment[:1] == ["$"]:
+        return True
+    words, wrappers, _assigned = _command_words(segment)
+    for word in words:
+        if wrappers and (word.startswith("-") or _WRAPPER_NUMBER.fullmatch(word)):
+            continue
+        return "$" in word or "`" in word
+    return False
+
+
+def _reads_commands_from_input(
+    segment: list[str], twins: list[str], piped: bool
+) -> bool:
+    """Whether `segment` is a shell that takes commands from a pipe or redirection.
+
+    `echo 'git diff' | bash` and `bash <<EOF` run git in the environment bash
+    was given, and no string stands after the shell's name to say so. What
+    arrives on standard input is not read, so any such shell counts.
+    """
+
+    if not (piped or any(twin.startswith("<") for twin in twins)):
+        return False
+    words, wrappers, _assigned = _command_words(segment)
+    # Behind a wrapper the shell may follow an option's value (`env -u X bash`).
+    named = words if wrappers or words[:1] == ["busybox"] else words[:1]
+    return _expanded_program(segment) or any(
+        _is_program(word, _INPUT_PROGRAMS) for word in named
+    )
 
 
 def _before_a_run_string(segment: list[str]) -> list[str] | None:
@@ -2894,12 +2971,14 @@ def _before_a_run_string(segment: list[str]) -> list[str] | None:
 
     `bash -c 'git diff HEAD'` runs git in the environment bash was given, and
     the string is otherwise read as though it stood alone. None when no
-    program in `_STRING_PROGRAMS` stands before such a string.
+    program in `_STRING_PROGRAMS`, or named by an expansion, stands before such
+    a string.
     """
 
     for index, word in enumerate(segment):
-        if _command_strings(word) and any(
-            _wrapper_name(before) in _STRING_PROGRAMS for before in segment[:index]
+        if _command_strings(word) and (
+            any(_is_program(before, _STRING_PROGRAMS) for before in segment[:index])
+            or _expanded_program(segment[:index])
         ):
             return segment[:index]
     return None
@@ -2914,7 +2993,10 @@ def _gives_a_run_string_a_variable(before: list[str]) -> bool:
     """
 
     return any(_ASSIGNMENT.match(word) for word in before) or (
-        any(_wrapper_name(word) in _SHELLS for word in before)
+        (
+            any(_is_program(word, _SHELLS) for word in before)
+            or _expanded_program(before)
+        )
         and _names_allexport(before)
     )
 
@@ -2947,7 +3029,9 @@ def _runs_gated_git(words: list[str]) -> bool:
 
 
 def _eval_segments(
-    segments: list[tuple[list[str], list[str]]], depth: int = 0
+    segments: list[tuple[list[str], list[str]]],
+    depth: int = 0,
+    piped: set[int] | None = None,
 ) -> tuple[list[tuple[list[str], list[str]]], list[str]]:
     """Put the commands an `eval` runs after it, and return their words too.
 
@@ -2992,7 +3076,9 @@ def _eval_segments(
         # Words and twins that do not pair up raise ValueError in the strict
         # zips below, which the caller refuses.
         inner, more = _eval_segments(
-            _segments(*_arithmetic_assignments(spelled, masked)), depth + 1
+            _segments(*_arithmetic_assignments(spelled, masked), piped),
+            depth + 1,
+            piped,
         )
         found.extend(inner)
         inner_words.extend(spelled + more)
@@ -3271,6 +3357,8 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     counts the strings read so far in this call, shared by every level.
     """
 
+    # As typed, with the here-document bodies the next step cuts out.
+    typed = command
     try:
         command = _drop_quote_dollars(
             _newlines_to_separators(_join_continuations(_strip_comments(command)))
@@ -3388,9 +3476,12 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # runs them and git never receives them, so the operand scan below does
     # not read them as paths outside the repository.
     stepped_over: list[str] = []
+    # The segments a pipe feeds, and whether a `trap` saved a guarded string.
+    piped: set[int] = set()
+    trapped = False
     try:
         segments, eval_words = _eval_segments(
-            _segments(*_arithmetic_assignments(words, masked))
+            _segments(*_arithmetic_assignments(words, masked), piped), piped=piped
         )
     except (_Unreadable, ValueError) as unreadable:
         # A string eval runs that this cannot read the way bash does (an
@@ -3475,6 +3566,11 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         # segment has a shell run, which was checked above as if it stood alone.
         before = _before_a_run_string(segment)
         in_string = before is not None
+        fed_shell = _reads_commands_from_input(segment, twins, id(segment) in piped)
+        in_string = in_string or fed_shell
+        # The words that set up the shell: all of them for one reading its input.
+        if fed_shell and _names_guarded(typed):
+            before = segment
         if before is not None and _gives_a_run_string_a_variable(before):
             print(
                 "Blocked: a variable set in front of a shell (`NAME=value bash "
@@ -3576,7 +3672,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             here = _directory_after(segment, here, cdpath, changed)
         elif _ran_another_command(segment):
             changed = True
-        cleared = _clears_settings_env(segment)
+        words_run = _command_words(segment)[0]
+        if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[1:])):
+            trapped = True
+        cleared = _clears_settings_env(segment, fed_shell)
         if cleared is not None:
             print(
                 f"Blocked: `{cleared}` runs git without the GIT_CONFIG_* "
@@ -3840,6 +3939,18 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             )
             return 2
 
+    # A trap body runs later, with whatever the shell holds by then, so a
+    # change made after the `trap` reaches it too.
+    if trapped and (exported or stripped or reached is not None):
+        print(
+            "Blocked: a `trap` saves a command that runs git, gh, python3 or ruff "
+            "later, and this string also exports, unsets or reassigns a variable "
+            "that reaches it: `trap 'git diff' EXIT; export "
+            "GIT_EXTERNAL_DIFF=prog` runs prog when the shell exits. Run the two "
+            "in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
     try:
         compound = _compound_redirection(words, masked)
     except (_Unreadable, ValueError) as unreadable:

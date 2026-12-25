@@ -1345,10 +1345,66 @@ def test_a_variable_given_to_the_shell_that_runs_git_is_refused(
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        *(
+            f"export GIT_EXTERNAL_DIFF=prog; {shell} -c 'git diff HEAD'"
+            for shell in (
+                "rbash",
+                "ash",
+                "mksh",
+                "fish",
+                "/bin/b?sh",
+                "/bin/ba{s..s}h",
+                "$SHELL",
+                '"${BASH}"',
+                "timeout 5 $SHELL",
+                "$(command -v bash)",
+            )
+        ),
+        "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | bash",
+        "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' |\nbash",
+        "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | (timeout 5 sh)",
+        "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | . /dev/stdin",
+        "export GIT_EXTERNAL_DIFF=prog; bash <<EOF\ngit diff HEAD\nEOF",
+        "export GIT_EXTERNAL_DIFF=prog; bash <(echo 'git diff HEAD')",
+        "trap 'git diff HEAD' EXIT; export GIT_EXTERNAL_DIFF=prog",
+        "trap 'git diff HEAD' EXIT; set -a",
+    ],
+)
+def test_an_export_reaches_git_in_any_shell_however_it_is_fed(command: str) -> None:
+    """Another shell name, a pipe or a saved trap body does not hide the reach."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rbash -ac 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "$SHELL -ac 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "GIT_EXTERNAL_DIFF=prog rbash -c 'git diff HEAD'",
+        "echo 'GIT_EXTERNAL_DIFF=prog; git diff HEAD' | bash -a",
+        "bash -a <<'EOF'\nGIT_EXTERNAL_DIFF=prog\ngit diff HEAD\nEOF",
+        "echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog bash",
+    ],
+)
+def test_a_variable_given_to_any_shell_is_refused(command: str) -> None:
+    """The variable or `-a` counts for every shell, piped input included."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "a variable set in front of a shell" in completed.stderr
+
+
+@pytest.mark.parametrize(
     ("command", "reason"),
     [
         ("HOME=planted; bash -c 'git log -p'", "gives `HOME`"),
         ("unset GIT_CONFIG_COUNT; bash -c 'git log -p'", "an earlier command"),
+        ("unset GIT_CONFIG_COUNT; echo 'git log -p' | sh", "an earlier command"),
+        ("echo 'git log -p' | env -i bash", "`env -i` runs git without"),
         ("env -i bash -c 'git log -p'", "`env -i` runs git without"),
         (
             "env -u GIT_CONFIG_COUNT sh -c 'git log -p'",
@@ -1393,6 +1449,15 @@ def test_a_changed_setting_reaches_git_inside_a_command_string(
         "git diff HEAD; shopt -so allexport",
         "set -a; echo hi",
         "unset GIT_CONFIG_COUNT; echo hi",
+        # No variable reaches the shell, or nothing feeds it.
+        "echo 'git diff HEAD' | bash",
+        "export FOO=1; bash scripts/build.sh",
+        "export FOO=1; ls | grep bash",
+        'export FOO=1; cat notes | grep "$pattern"',
+        "export FOO=1; ls || bash -c 'echo hi'",
+        "echo hi | bash -a",
+        "git log --oneline | grep -a sh",
+        "trap 'git status' EXIT; echo hi",
     ],
 )
 def test_a_shell_that_exports_nothing_to_git_is_left_alone(command: str) -> None:
@@ -5286,8 +5351,8 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "the stand-alone assignment put in front of an arithmetic that assigns",
-        "_segments(*_arithmetic_assignments(words, masked))",
-        "_segments(words, masked)",
+        "_segments(*_arithmetic_assignments(words, masked), piped)",
+        "_segments(words, masked, piped)",
         "(( PATH = 1 )); git log -1",
     ),
     (
@@ -5334,8 +5399,8 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "only a program that runs its string counts",
-        "            _wrapper_name(before) in _STRING_PROGRAMS for before in segment[:index]\n",
-        "            True for before in segment[:index]\n",
+        "            any(_is_program(before, _STRING_PROGRAMS) for before in segment[:index])\n",
+        "            any(True for before in segment[:index])\n",
         "LC_ALL=C grep -rn 'git diff' docs",
     ),
     (

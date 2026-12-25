@@ -115,7 +115,11 @@ supply-chain concern.
   an allow-listed command anywhere later in the string. The environment also
   reaches a command inside a string a shell runs, so `NAME=value bash -c 'git
   diff'`, `export NAME=value; bash -c 'git diff'` and `bash -a -c
-  'NAME=value; git diff'` are refused as well.
+  'NAME=value; git diff'` are refused as well. A shell is read under its other
+  names (`rbash`, `b?sh`, `$SHELL`), and one that takes its commands from a
+  pipe or a here-document (`echo 'git diff' | bash`) is refused after an export,
+  because what it reads is not checked. A `trap` that saves a git command is
+  refused when the string exports a name afterwards.
   Two of git's allow rows write or read files through git itself. A start
   point after `git checkout -b NAME` makes git write that commit's files over
   the working tree, its copy of the settings file, the hooks and the test
