@@ -164,6 +164,11 @@ class TestRoundHumidity:
         # humidity=22, current=20, step=1 -> rounded to 22 != 20, return 22
         assert round_humidity(22, 20, 1) == 22
 
+    def test_step_1_still_rounds(self):
+        """A step of 1 is rounded to, unlike a step of 0."""
+        # Only a fractional value can tell the two apart at step=1.
+        assert round_humidity(22.4, 20, 1) == 22
+
     # Edge cases at boundaries
     def test_edge_case_minimum_humidity(self):
         """Test at minimum humidity levels."""
