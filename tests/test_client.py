@@ -697,6 +697,25 @@ class TestHumidification:
             else:
                 assert response.data is None
 
+    async def test_async_set_humidification_with_step_0_does_not_round(
+        self, mock_device_with_humidification, mock_coordinator
+    ) -> None:
+        """A thermostat reporting step 0 must not divide by it."""
+
+        device = mock_device_with_humidification
+        device.capabilities.humidity_control.humidification.step = 0
+
+        with patch.object(
+            mock_coordinator.client, "_async_invoke_setter"
+        ) as mock_async_invoke_setter:
+            mock_async_invoke_setter.return_value = ActionResponse(None, "")
+
+            await mock_coordinator.client.async_set_humidification(device, True, 33)
+
+            request = mock_async_invoke_setter.call_args.args[1]
+            assert request["value"]["target_percent"] == 33
+            assert device.state.humidity_control.humidification.target_percent == 33
+
     @pytest.mark.parametrize(
         ("enabled"),
         [(True), (False)],
