@@ -46,9 +46,12 @@ three of their arguments do file I/O that has nothing to do with the repository:
   applies to every command it runs later in the same string; the bare
   `export NAME` (or `declare -x NAME`) that arms a name a *later* command
   assigns to - but not `declare NAME`, `readonly NAME` or `export -n NAME`,
-  which export nothing; `set -a`, which makes every later assignment an
-  exported one without naming a builtin at all; and `env -S`, which hides
-  the whole invocation inside one word. The rule is ordered, which was decided
+  which export nothing; `set -a` or `shopt -so allexport`, which makes every
+  later assignment an exported one without naming a builtin at all; and
+  `env -S`, which hides the whole invocation inside one word. The same
+  environment reaches git inside a string a shell runs, so `NAME=value bash
+  -c 'git diff'`, `export NAME=value; bash -c 'git diff'` and `bash -a -c
+  'NAME=value; git diff'` are refused too (#806). The rule is ordered, which was decided
   in #256: an export reaches only the commands after it in the string, so
   `git diff HEAD; export FOO=1` is not refused.
 
@@ -1722,23 +1725,32 @@ def _exports_a_name(segment: list[str]) -> bool:
 
 
 def _turns_on_allexport(segment: list[str]) -> bool:
-    """Whether this segment is the `set` that makes later assignments exported.
+    """Whether this segment makes the shell export every later assignment.
 
-    `set -a` and `set -o allexport` export every variable assigned after
-    them, so a plain `GIT_EXTERNAL_DIFF=prog` standing as its own command
-    reaches the next git invocation without naming a builtin from
-    `_EXPORT_BUILTINS` at all. Only the arming spellings are read: `set +a`
-    turns it back off and is not matched, which can only leave the flag set
-    for longer than bash would - the over-refusing direction.
+    `set -a`, `set -o allexport` and `shopt -so allexport` do. After one of
+    them a plain `GIT_EXTERNAL_DIFF=prog`, a `read GIT_EXTERNAL_DIFF` or a
+    sourced file reaches the next git without naming a builtin from
+    `_EXPORT_BUILTINS` at all, so a later command is refused with no search
+    for the assignment. Only the arming spellings are read: `set +a` turns it
+    back off and is not matched, which over-refuses.
     """
 
-    words, _wrappers, _assigned = _command_words(segment)
-    if not words or words[0] != "set":
-        return False
+    words = _command_words(segment)[0]
+    if words[:1] == ["shopt"]:
+        return "allexport" in words and any(
+            word.startswith("-") and "s" in word for word in words
+        )
+    # What follows `--` is the shell's positional parameters, not options.
+    options = words[: words.index("--")] if "--" in words else words
+    return options[:1] == ["set"] and _names_allexport(options)
+
+
+def _names_allexport(words: list[str]) -> bool:
+    """Whether `words` hold `allexport`, or an `a` among short options."""
+
     return any(
-        word == "allexport"
-        or (word.startswith("-") and not word.startswith("--") and "a" in word[1:])
-        for word in words[1:]
+        word == "allexport" or (word[:1] == "-" and word[:2] != "--" and "a" in word)
+        for word in words
     )
 
 
@@ -1746,9 +1758,8 @@ def _is_bare_assignment(segment: list[str]) -> bool:
     """Whether this segment is an assignment standing as a command of its own.
 
     `GIT_EXTERNAL_DIFF=prog` with no command after it sets a shell variable,
-    which no child process sees - so it is not refused on its own. Under
-    `set -a` it sets an environment one, and `_turns_on_allexport` is what
-    tells the two apart.
+    which no child process sees - so it is not refused on its own, unless
+    the name is one that is already exported (`_assigns_a_reaching_name`).
     """
 
     words, wrappers, assigned = _command_words(segment)
@@ -2090,16 +2101,19 @@ def _clears_settings_env(segment: list[str]) -> str | None:
     `env -i` / `--ignore-environment` / a bare `-` start the command with an
     empty environment, `env -u NAME` / `--unset=NAME` with a `GIT_CONFIG_*`
     name start it without that name, and bash's `exec -c` runs it with an
-    empty environment. Only an `env` or `exec` with a git word after it is
-    read, so `git log -S env` is not a wrapper.
+    empty environment. Only an `env` or `exec` with a git word, or a string
+    a shell runs, after it is read, so `git log -S env` is not a wrapper.
     """
 
     for index, word in enumerate(segment):
         name = _wrapper_name(word)
-        if name not in ("env", "exec") or not _runs_git(segment[index + 1 :]):
+        after = segment[index + 1 :]
+        if name not in ("env", "exec") or not (
+            _runs_git(after) or _before_a_run_string(after) is not None
+        ):
             continue
         reader = _env_clears_settings if name == "env" else _exec_clears_settings
-        option = reader(segment[index + 1 :])
+        option = reader(after)
         if option is not None:
             return f"{word} {option}"
     return None
@@ -2865,6 +2879,46 @@ def _spelled_strings(word: str) -> list[str]:
     return [text for text in texts if _names_guarded(text)]
 
 
+# The shells that take `-a` and `-o allexport` as options of their own.
+_SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
+# The programs and builtins that run a string they are given, in the
+# environment they were started with. Text handed to any other command
+# (`LC_ALL=C grep 'git diff' docs`) is not run, so it is not read here.
+_STRING_PROGRAMS = _SHELLS | frozenset(
+    {"eval", "trap", "script", "su", "runuser", "flock", "watch"}
+)
+
+
+def _before_a_run_string(segment: list[str]) -> list[str] | None:
+    """Return the words before a guarded command string this segment runs.
+
+    `bash -c 'git diff HEAD'` runs git in the environment bash was given, and
+    the string is otherwise read as though it stood alone. None when no
+    program in `_STRING_PROGRAMS` stands before such a string.
+    """
+
+    for index, word in enumerate(segment):
+        if _command_strings(word) and any(
+            _wrapper_name(before) in _STRING_PROGRAMS for before in segment[:index]
+        ):
+            return segment[:index]
+    return None
+
+
+def _gives_a_run_string_a_variable(before: list[str]) -> bool:
+    """Whether the words before a run string set a variable git inside it reads.
+
+    `GIT_EXTERNAL_DIFF=prog bash -c 'git diff'` sets it in front of the shell,
+    and `bash -a -c 'GIT_EXTERNAL_DIFF=prog; git diff'` has the shell export
+    what the string assigns.
+    """
+
+    return any(_ASSIGNMENT.match(word) for word in before) or (
+        any(_wrapper_name(word) in _SHELLS for word in before)
+        and _names_allexport(before)
+    )
+
+
 def _runs_git(words: list[str]) -> bool:
     """Whether `words` name git at all, whichever subcommand follows."""
 
@@ -3305,7 +3359,6 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # every git segment: `git status >.claude/settings.json` is allow-listed
     # and truncates the file as surely as `git diff` would.
     exported = False
-    allexport = False
     # A `GIT_CONFIG_*` name an earlier segment took out of the environment
     # (`unset`, `export -n`, `declare +x`). Ordered like `exported`: a removal
     # after the git command cannot reach it.
@@ -3418,12 +3471,28 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         stepped_over.extend(
             word for word in _command_words(segment)[1] if _is_system_wrapper(word)
         )
-        if exported and (_runs_git(segment) or _gated_prefix(segment)):
+        # What the shell holds here also reaches a git inside a string this
+        # segment has a shell run, which was checked above as if it stood alone.
+        before = _before_a_run_string(segment)
+        in_string = before is not None
+        if before is not None and _gives_a_run_string_a_variable(before):
+            print(
+                "Blocked: a variable set in front of a shell (`NAME=value bash "
+                "-c '...'`), or a shell told to export what it assigns (`bash "
+                "-a -c '...'`), is in the environment of the git, gh, python3 "
+                "or ruff command inside the string: `GIT_EXTERNAL_DIFF=prog "
+                "bash -c 'git diff HEAD~1 HEAD'` runs prog once per changed "
+                "path. Run the command without the variable or the option "
+                "(#806).",
+                file=sys.stderr,
+            )
+            return 2
+        if exported and (_runs_git(segment) or _gated_prefix(segment) or in_string):
             print(
                 "Blocked: an exported name earlier in this string (`export "
                 "NAME=value`, `declare -x`, `typeset -x`, `readonly`, a bare "
-                "`export NAME` a later command assigns to, or any assignment "
-                "after `set -a`) is "
+                "`export NAME` a later command assigns to, or anything after "
+                "`set -a` or `shopt -so allexport`) is "
                 "in the environment of this command, which is the reach of a "
                 "leading `NAME=value` written after the command name instead of "
                 "before it: `export GIT_EXTERNAL_DIFF=prog; git diff HEAD~1 HEAD` "
@@ -3442,7 +3511,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         # the shell does not outlive a Bash call, so an export can only reach
         # a later command of the same string, and refusing the earlier one
         # would refuse a command the export cannot touch.
-        if stripped and _runs_git(segment):
+        if stripped and (_runs_git(segment) or in_string):
             print(
                 "Blocked: an earlier command in this string (`unset`, `export -n` "
                 "or `declare +x` naming a GIT_CONFIG_* variable) takes the "
@@ -3455,7 +3524,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 file=sys.stderr,
             )
             return 2
-        if reached is not None and (_runs_git(segment) or _gated_prefix(segment)):
+        if reached is not None and (
+            _runs_git(segment) or _gated_prefix(segment) or in_string
+        ):
             print(
                 f"Blocked: an earlier command in this string gives `{reached}` "
                 "a new value, and the name is already exported, so bash hands "
@@ -3496,15 +3567,28 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             reached = _assigns_a_reaching_name(segment, words + eval_words)
         if _drops_settings_env(segment):
             stripped = True
-        if _exports_a_name(segment) or (allexport and _is_bare_assignment(segment)):
+        if _exports_a_name(segment):
             exported = True
         if _turns_on_allexport(segment):
-            allexport = True
+            exported = True
         if _changes_directory(segment):
             moved = True
             here = _directory_after(segment, here, cdpath, changed)
         elif _ran_another_command(segment):
             changed = True
+        cleared = _clears_settings_env(segment)
+        if cleared is not None:
+            print(
+                f"Blocked: `{cleared}` runs git without the GIT_CONFIG_* "
+                "variables that set safe.bareRepository=explicit from "
+                ".claude/settings.json. That setting stops git from using a bare "
+                "repository folder a branch commits, whose config can name a "
+                "program for git to run while it renders a diff: `env -i git "
+                "log -p` or `env -u GIT_CONFIG_COUNT git log -p` inside such a "
+                "folder runs it. Run git without clearing its environment (#705).",
+                file=sys.stderr,
+            )
+            return 2
         if not _runs_git(segment):
             # `env -C /tmp sh -c 'git diff -- x .env'` runs no git word here.
             chdir = _env_changes_directory(segment)
@@ -3700,19 +3784,6 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 "and print the first line it cannot parse: `git --shallow-file "
                 ".env log -1` prints a line of .env (#713). Run git from the "
                 "checkout without the option (#699).",
-                file=sys.stderr,
-            )
-            return 2
-        cleared = _clears_settings_env(segment)
-        if cleared is not None:
-            print(
-                f"Blocked: `{cleared}` runs git without the GIT_CONFIG_* "
-                "variables that set safe.bareRepository=explicit from "
-                ".claude/settings.json. That setting stops git from using a bare "
-                "repository folder a branch commits, whose config can name a "
-                "program for git to run while it renders a diff: `env -i git "
-                "log -p` or `env -u GIT_CONFIG_COUNT git log -p` inside such a "
-                "folder runs it. Run git without clearing its environment (#705).",
                 file=sys.stderr,
             )
             return 2

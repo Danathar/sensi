@@ -1287,6 +1287,124 @@ def test_the_other_spellings_of_the_same_assignment_are_refused(
 @pytest.mark.parametrize(
     "command",
     [
+        "set -a; read GIT_EXTERNAL_DIFF <<< prog; git diff HEAD",
+        "set -a; printf -v GIT_EXTERNAL_DIFF prog; git diff HEAD",
+        "set -ea; git log -1",
+        "set -o allexport; git log -1",
+        "set -a -- x; git log -1",
+        "shopt -so allexport; GIT_EXTERNAL_DIFF=prog; git diff HEAD",
+        "shopt -s -o allexport; GIT_EXTERNAL_DIFF=prog; git diff HEAD",
+        "shopt -os allexport; gh pr view 1",
+        "bash -c 'shopt -so allexport; GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "set -a; GIT_EXTERNAL_DIFF=prog; bash -c 'git diff HEAD'",
+        "export GH_HOST=other; sh -c 'gh pr view 1'",
+        "export GIT_EXTERNAL_DIFF=prog; trap 'git diff HEAD' EXIT",
+    ],
+)
+def test_git_after_the_shell_exports_a_variable_is_refused(command: str) -> None:
+    """An export reaches git however it was switched on, in a string or not."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "an exported name earlier in this string" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *(
+            f"{shell} -a -c 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'"
+            for shell in ("bash", "sh", "dash", "zsh", "ksh", "/usr/bin/bash")
+        ),
+        "bash -ac 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "bash -e -a -c 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "bash -o allexport -c 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "timeout 5 bash -ac 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "bash -a <<< 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "GIT_EXTERNAL_DIFF=prog sh -c 'git diff HEAD'",
+        "env GIT_EXTERNAL_DIFF=prog bash -c 'git diff HEAD'",
+        "env SHELLOPTS=allexport bash -c 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        "GH_HOST=other bash -c 'gh pr view 1'",
+        "GIT_EXTERNAL_DIFF=prog eval 'git diff HEAD'",
+        "GIT_EXTERNAL_DIFF=prog script -qc 'git diff HEAD' out",
+        "GIT_EXTERNAL_DIFF=prog flock lock -c 'git diff HEAD'",
+        "GIT_EXTERNAL_DIFF=prog su -c 'git diff HEAD'",
+        "GIT_EXTERNAL_DIFF=prog runuser -c 'git diff HEAD'",
+        "GIT_EXTERNAL_DIFF=prog watch 'git diff HEAD'",
+        "GIT_EXTERNAL_DIFF=prog trap 'git diff HEAD' EXIT",
+    ],
+)
+def test_a_variable_given_to_the_shell_that_runs_git_is_refused(
+    command: str,
+) -> None:
+    """The string is not judged alone when its shell was given a variable."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "a variable set in front of a shell" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        ("HOME=planted; bash -c 'git log -p'", "gives `HOME`"),
+        ("unset GIT_CONFIG_COUNT; bash -c 'git log -p'", "an earlier command"),
+        ("env -i bash -c 'git log -p'", "`env -i` runs git without"),
+        (
+            "env -u GIT_CONFIG_COUNT sh -c 'git log -p'",
+            "`env -u GIT_CONFIG_COUNT` runs git without",
+        ),
+    ],
+)
+def test_a_changed_setting_reaches_git_inside_a_command_string(
+    command: str, reason: str
+) -> None:
+    """The other environment rules hold for a git a shell runs from a string."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert reason in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Nothing the string runs is gated.
+        "FOO=1 bash -c 'echo hi'",
+        "export FOO=1; bash -c 'echo hi'",
+        "bash -ac 'echo hi'",
+        "env -i bash -c 'echo hi'",
+        # The text is an argument, not a command.
+        "export FOO=1; grep -rn 'git diff' docs",
+        "git commit -m 'run bash -a, then git diff'",
+        # Options that export nothing.
+        "bash -e -o pipefail -c 'git diff HEAD'",
+        "bash --noprofile --rcfile x -c 'git diff HEAD'",
+        "script -a -c 'git status' out",
+        "set -euo pipefail; git diff HEAD",
+        "set -- -a; git diff HEAD",
+        "set --alpha; git diff HEAD",
+        "echo -a; git diff HEAD",
+        "shopt -s extglob; git diff HEAD",
+        "shopt -uo allexport; git diff HEAD",
+        "shopt -o allexport; git diff HEAD",
+        # The switch comes after the command, or no command follows it.
+        "git diff HEAD; set -a",
+        "git diff HEAD; shopt -so allexport",
+        "set -a; echo hi",
+        "unset GIT_CONFIG_COUNT; echo hi",
+    ],
+)
+def test_a_shell_that_exports_nothing_to_git_is_left_alone(command: str) -> None:
+    """Refusing these would block ordinary work."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         # An export reaches what bash runs *after* it and nothing earlier.
         "git diff HEAD; export GIT_EXTERNAL_DIFF=/tmp/prog",
         "git status && export FOO=1",
@@ -2796,6 +2914,25 @@ _CORPUS: tuple[_Row, ...] = (
         _REFUSED,
         "set -a makes every later assignment an exported one, so the reach is "
         "the same without naming an export-family builtin at all",
+    ),
+    _Row(
+        "environment",
+        "GIT_EXTERNAL_DIFF=/tmp/prog bash -c 'git diff HEAD'",
+        _REFUSED,
+        "bash hands its environment to the git inside the string, which was "
+        "read as though it stood alone",
+    ),
+    _Row(
+        "environment",
+        "export GIT_EXTERNAL_DIFF=/tmp/prog; bash -c 'git diff HEAD'",
+        _REFUSED,
+        "the export reaches the shell and the git it runs",
+    ),
+    _Row(
+        "environment",
+        "LC_ALL=C grep -rn 'git diff' docs",
+        _ALLOWED,
+        "grep reads the text and runs nothing, so the assignment reaches no git",
     ),
     _Row(
         "environment",
@@ -5143,8 +5280,8 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "a stand-alone assignment to an exported name before git",
-        "if reached is not None and (_runs_git(segment) or _gated_prefix(segment)):",
-        "if False:",
+        "if reached is not None and (",
+        "if False and (",
         "HOME=planted; git diff HEAD~1 HEAD",
     ),
     (
@@ -5167,7 +5304,7 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "an unset of a settings env name before git",
-        "if stripped and _runs_git(segment):",
+        "if stripped and (_runs_git(segment) or in_string):",
         "if False:",
         "unset GIT_CONFIG_COUNT; git log -p",
     ),
@@ -5182,6 +5319,24 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         "if _turns_on_allexport(segment):",
         "if False:",
         "set -a; GIT_EXTERNAL_DIFF=/tmp/prog; git diff HEAD",
+    ),
+    (
+        "a variable set in front of a shell that runs git",
+        "if before is not None and _gives_a_run_string_a_variable(before):",
+        "if False:",
+        "GIT_EXTERNAL_DIFF=/tmp/prog bash -c 'git diff HEAD'",
+    ),
+    (
+        "an export that reaches git inside a string a shell runs",
+        "        in_string = before is not None\n",
+        "        in_string = False\n",
+        "export GIT_EXTERNAL_DIFF=/tmp/prog; bash -c 'git diff HEAD'",
+    ),
+    (
+        "only a program that runs its string counts",
+        "            _wrapper_name(before) in _STRING_PROGRAMS for before in segment[:index]\n",
+        "            True for before in segment[:index]\n",
+        "LC_ALL=C grep -rn 'git diff' docs",
     ),
     (
         "the refusal of a denied file on git's stdin",

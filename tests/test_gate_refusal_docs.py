@@ -60,6 +60,7 @@ CLASS_KEYWORDS: dict[str, tuple[str, ...]] = {
     "push": ("git push",),
     "redirection": ("redirection",),
     "shell expansion": ("brace", "substitution"),
+    "test runner file option": ("bats", "--setup-suite-file"),
     "unlisted program": ("setarch",),
     "wrapper": ("wrapper", "flock", "find -exec"),
     "write through git": ("--output=",),

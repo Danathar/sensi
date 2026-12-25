@@ -53,7 +53,7 @@ OUTSIDE = "outside"
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "88c73beb7c412f0320d7d0ab5f5a2b755791c1debe42d57c9006d314d11a3645"
+CANONICAL_SHA256 = "77adbc3fce2131189164d78fe775e0317b5a697b8e0e65a653640f6606ec38d2"
 
 
 def allow_prefixes(settings: dict) -> list[str]:
@@ -150,8 +150,13 @@ GIT_OPTIONS_WITH_VALUE = {
 #   dir-change-cdpath-allow-root            `CDPATH=/tmp; cd "$CLAUDE_PROJECT_DIR"
 #       && git log -1`: no `cd` is followed once CDPATH is named in the string,
 #       and a `$` word is refused in a string that runs `git log`.
+#   allow-default-assign-ordinary           `: "${NOTES_DIR:=docs}"; git log -1`
+#   allow-default-value-read                `echo "${GIT_EXTERNAL_DIFF:-unset}";
+#       git log -1`: the same `$` rule as the quoted substitutions above.
 OVER_REFUSED_ROWS = frozenset(
     {
+        "allow-default-assign-ordinary",
+        "allow-default-value-read",
         "allow-quoted-substitution-argument",
         "allow-quoted-substitution-array",
         "allow-quoted-substitution-assignment",
