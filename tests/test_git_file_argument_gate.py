@@ -1379,6 +1379,61 @@ def test_an_export_reaches_git_in_any_shell_however_it_is_fed(command: str) -> N
     assert completed.returncode == 2, f"{command!r} was not blocked"
 
 
+_EXPORT = "export GIT_EXTERNAL_DIFF=prog; "
+_FED = "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | "
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GIT_EXTERNAL_DIFF=prog env -u FOO $SHELL -c 'git diff HEAD'",
+        _EXPORT + "env -u FOO $SHELL -c 'git diff HEAD'",
+        _EXPORT + "timeout -s KILL 5 $SHELL -c 'git diff HEAD'",
+        _EXPORT + "setsid $SHELL -c 'git diff HEAD'",
+        "env -u FOO $SHELL -a -c 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
+        _FED + "env -u FOO $SHELL",
+        _FED + "setsid bash",
+        _FED + "{ true; bash; }",
+        _FED + "if true; then bash; fi",
+        _FED + "(true; bash)",
+        _EXPORT + "{ bash; } <<< 'git diff HEAD'",
+        _EXPORT + "f() { bash; }; echo 'git diff HEAD' | f",
+        "echo 'git diff HEAD' | { true; GIT_EXTERNAL_DIFF=prog bash; }",
+        "f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=prog; f",
+        "for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=prog; done",
+        "bash <<'EOF'\ngit diff --output=marker HEAD\nEOF",
+        "bash <<'EOF'\nGIT_EXTERNAL_DIFF=prog git diff HEAD\nEOF",
+        "cat <<'EOF' | bash\ngit diff --output=marker HEAD\nEOF",
+        "{ bash; } <<-EOF\n\tgit diff --output=marker HEAD\n\tEOF",
+    ],
+)
+def test_a_shell_hidden_from_the_first_reading_is_still_refused(command: str) -> None:
+    """Option values, groups, saved bodies and here-documents are read."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        ("echo 'git log -p' | { true; env -i bash; }", "`env -i` runs git without"),
+        (
+            "echo x | bash; " + "cat <<'A'\ngit status\nA\n" * 17,
+            "than this hook reads",
+        ),
+    ],
+)
+def test_a_fed_shell_in_a_group_or_with_many_documents_is_refused(
+    command: str, reason: str
+) -> None:
+    """The settings env and the string budget hold for these readings too."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert reason in completed.stderr
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -1458,6 +1513,17 @@ def test_a_changed_setting_reaches_git_inside_a_command_string(
         "echo hi | bash -a",
         "git log --oneline | grep -a sh",
         "trap 'git status' EXIT; echo hi",
+        # `.` is a folder behind a wrapper, not the builtin.
+        "export LC_ALL=C; ls | xargs grep -rn foo .",
+        "export FOO=1; ls | timeout 5 find . -name x",
+        # No shell in the group, and nothing exported around the body.
+        "export FOO=1; ls | { grep bash; }",
+        "for f in a b; do git status; done",
+        "f() { git diff HEAD; }; f",
+        # The here-document is data, or what a shell reads is allowed.
+        "cat <<'EOF'\ngit diff --output=marker HEAD\nEOF",
+        "bash <<'EOF'\ngit status\nEOF",
+        "bash <<'EOF'\necho hi\nEOF",
     ],
 )
 def test_a_shell_that_exports_nothing_to_git_is_left_alone(command: str) -> None:

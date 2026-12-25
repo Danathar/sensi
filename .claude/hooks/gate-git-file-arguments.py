@@ -971,7 +971,7 @@ _SHIFT_CONTEXTS = ("((", "$[", "${")
 _WORD_END = " \t\n;&|()<>"
 
 
-def _strip_comments(command: str) -> str:
+def _strip_comments(command: str, documents: list[str] | None = None) -> str:
     r"""Return the command with every comment and here-document body removed.
 
     A `#` that begins a word starts a comment bash drops through the end of
@@ -987,7 +987,8 @@ def _strip_comments(command: str) -> str:
     A here-document body is the standard input of its command, not shell
     syntax: a quote or a `#` in it is text, and a line between two bodies runs
     (`git log -1 <<EOF`, `it's`, `EOF`, then a second git line). Each body is
-    cut out through its delimiter line. An unquoted delimiter leaves `$(...)`
+    cut out through its delimiter line, and added to `documents` when given,
+    since a shell that reads one runs it. An unquoted delimiter leaves `$(...)`
     and backticks in the body live, and their commands would be cut out with
     it, so a body that holds one is refused; with a quoted delimiter
     (`<<'EOF'`) the body is literal. A `<<` beside arithmetic or a `${` may be
@@ -1081,7 +1082,7 @@ def _strip_comments(command: str) -> str:
         last = char
         index += 1
         if char == "\n":
-            index = _skip_here_documents(command, index, bodies)
+            index = _skip_here_documents(command, index, bodies, documents)
     return "".join(kept)
 
 
@@ -1126,13 +1127,16 @@ def _here_document_delimiter(command: str, start: int) -> tuple[int, str, bool]:
 
 
 def _skip_here_documents(
-    command: str, index: int, bodies: list[tuple[str, bool, bool]]
+    command: str,
+    index: int,
+    bodies: list[tuple[str, bool, bool]],
+    documents: list[str] | None = None,
 ) -> int:
     """Return the index past the bodies that start at `index`, in order.
 
     Each body runs through the line that is its delimiter (leading tabs
     dropped for `<<-`), or to the end of the string when no line is. `bodies`
-    is emptied.
+    is emptied, and each body's text added to `documents` when given.
     """
 
     for delimiter, strip_tabs, quoted in bodies:
@@ -1141,7 +1145,7 @@ def _skip_here_documents(
             index += len(line) + 1
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 break
-            lines.append(line)
+            lines.append(line.lstrip("\t") if strip_tabs else line)
         body = "\n".join(lines).replace("\\\n", "")
         if not quoted and ("$(" in body or "`" in body):
             raise _Unreadable(
@@ -1149,6 +1153,8 @@ def _skip_here_documents(
                 "backtick in its body, and this hook does not read a body. Quote "
                 "the delimiter (`<<'EOF'`) or run the inner command on its own."
             )
+        if documents is not None:
+            documents.append(body)
     bodies.clear()
     return index
 
@@ -2327,6 +2333,34 @@ def _wrapper_refusal(program: str, option: str) -> str:
     )
 
 
+def _given_a_variable_refusal() -> str:
+    """Return the refusal for a shell handed a variable or told to export."""
+
+    return (
+        "Blocked: a variable set in front of a shell (`NAME=value bash "
+        "-c '...'`), or a shell told to export what it assigns (`bash "
+        "-a -c '...'`), is in the environment of the git, gh, python3 "
+        "or ruff command inside the string: `GIT_EXTERNAL_DIFF=prog "
+        "bash -c 'git diff HEAD~1 HEAD'` runs prog once per changed "
+        "path. Run the command without the variable or the option "
+        "(#806)."
+    )
+
+
+def _cleared_refusal(cleared: str) -> str:
+    """Return the refusal for `cleared`, which drops the settings env."""
+
+    return (
+        f"Blocked: `{cleared}` runs git without the GIT_CONFIG_* "
+        "variables that set safe.bareRepository=explicit from "
+        ".claude/settings.json. That setting stops git from using a bare "
+        "repository folder a branch commits, whose config can name a "
+        "program for git to run while it renders a diff: `env -i git "
+        "log -p` or `env -u GIT_CONFIG_COUNT git log -p` inside such a "
+        "folder runs it. Run git without clearing its environment (#705)."
+    )
+
+
 def _session_outside_refusal() -> str:
     """Return the reason a gated command is refused from outside the checkout."""
 
@@ -2907,6 +2941,12 @@ _STRING_PROGRAMS = _SHELLS | frozenset(
 # The programs that run what they read from standard input. `.` and `source`
 # do when the file they are given is /dev/stdin.
 _INPUT_PROGRAMS = _SHELLS | frozenset({"script", "su", "runuser", ".", "source"})
+# Programs that start the one named after their options, and are not wrappers
+# the permission matcher steps over.
+_LAUNCHERS = frozenset(
+    {"busybox", "setsid", "ionice", "chrt", "taskset", "flock", "sudo", "doas"}
+    | {"unshare", "nsenter", "strace"}
+)
 
 
 def _is_program(word: str, programs: frozenset[str]) -> bool:
@@ -2959,11 +2999,35 @@ def _reads_commands_from_input(
     if not (piped or any(twin.startswith("<") for twin in twins)):
         return False
     words, wrappers, _assigned = _command_words(segment)
-    # Behind a wrapper the shell may follow an option's value (`env -u X bash`).
-    named = words if wrappers or words[:1] == ["busybox"] else words[:1]
-    return _expanded_program(segment) or any(
-        _is_program(word, _INPUT_PROGRAMS) for word in named
+    if _expanded_program(segment) or any(
+        _is_program(word, _INPUT_PROGRAMS) for word in words[:1]
+    ):
+        return True
+    if not (wrappers or (words and _wrapper_name(words[0]) in _LAUNCHERS)):
+        return False
+    # Behind a wrapper the shell may follow an option's value (`env -u X
+    # bash`). `.` and `source` are left out: there `.` is a folder (`find .`).
+    return any(
+        _is_program(word, _INPUT_PROGRAMS - {".", "source"})
+        or (wrappers and ("$" in word or "`" in word))
+        for word in words
     )
+
+
+def _expansion_takes_a_string(words: list[str]) -> bool:
+    """Whether an expansion in `words` stands before a `-c` option.
+
+    `env -u X $SHELL -c` and `setsid $SHELL -c` put the shell behind a value or
+    a launcher, where `_expanded_program` does not look.
+    """
+
+    expanded = False
+    for word in words:
+        cluster = _SHORT_CLUSTER.match(word)
+        if expanded and cluster is not None and "c" in cluster.group():
+            return True
+        expanded = expanded or "$" in word or "`" in word
+    return False
 
 
 def _before_a_run_string(segment: list[str]) -> list[str] | None:
@@ -2979,6 +3043,7 @@ def _before_a_run_string(segment: list[str]) -> list[str] | None:
         if _command_strings(word) and (
             any(_is_program(before, _STRING_PROGRAMS) for before in segment[:index])
             or _expanded_program(segment[:index])
+            or _expansion_takes_a_string(segment[: index + 1])
         ):
             return segment[:index]
     return None
@@ -2995,7 +3060,7 @@ def _gives_a_run_string_a_variable(before: list[str]) -> bool:
     return any(_ASSIGNMENT.match(word) for word in before) or (
         (
             any(_is_program(word, _SHELLS) for word in before)
-            or _expanded_program(before)
+            or any("$" in word or "`" in word for word in before)
         )
         and _names_allexport(before)
     )
@@ -3104,6 +3169,7 @@ _COMMAND_LEADERS = frozenset({"then", "do", "else", "elif", "!", "time"})
 _STRING_RUNNERS = frozenset({"eval", "trap"})
 
 _Unit = tuple[list[str] | None, list[str], list[str]]
+_Words = tuple[list[str], list[str]]
 
 
 def _compound_parts(
@@ -3111,6 +3177,8 @@ def _compound_parts(
     masked: list[str],
     found: tuple[dict[str | None, list[str]], list[_Unit], list[str]],
     depth: int,
+    repeated: list[list[str]] | None = None,
+    fed: list[_Words] | None = None,
 ) -> None:
     """Collect the groups, function bodies and simple commands of a command line.
 
@@ -3122,6 +3190,11 @@ def _compound_parts(
     `> .env`. A function is `NAME ()` or `function NAME` before a compound
     body, `{ ...; }` or another. The command line `eval` or `trap` runs is
     read the same way, so a function defined there is called later.
+
+    `repeated`, when given, collects the bodies of loops and functions, which
+    can run after a command written later. `fed`, when given, collects the
+    words and twins of each compound that a pipe or a `<` after its closing
+    word feeds.
     """
 
     functions, units, every = found
@@ -3131,11 +3204,16 @@ def _compound_parts(
     pairs = list(zip(words, masked, strict=True))
     # Each open compound: the word that closes it, where its body starts, the
     # function it is the body of, and for a `$(`, `<(` or `>(` the command
-    # around it, which goes on after the `)`.
-    stack: list[tuple[str, int, str | None, tuple | None]] = []
+    # around it, which goes on after the `)`. Last, whether a pipe feeds it.
+    stack: list[tuple[str, int, str | None, tuple | None, bool]] = []
+    pipe = False
+    # The words and twins of the compound `tail` closes, and whether piped.
+    closed: tuple[_Words, bool] | None = None
     command: list[str] = []
     twins: list[str] = []
     tail: tuple[list[str], str | None] | None = None
+    # Whether a pipe feeds the command being read.
+    piped_command = False
     name: str | None = None
     position = True
 
@@ -3147,9 +3225,22 @@ def _compound_parts(
             body, owner = tail
             units.append((body, command, twins))
             functions[owner] = body
+            if (
+                fed is not None
+                and closed is not None
+                and (closed[1] or any(twin.startswith("<") for twin in twins))
+            ):
+                fed.append(closed[0])
         else:
             units.append((None, command, twins))
             runs = _command_words(command)[0]
+            if (
+                fed is not None
+                and runs
+                and runs[0] in functions
+                and (piped_command or any(twin.startswith("<") for twin in twins))
+            ):
+                fed.append((functions[runs[0]], functions[runs[0]]))
             if runs and runs[0] in _STRING_RUNNERS:
                 operands = runs[1:]
                 while operands and operands[0].startswith("-"):
@@ -3169,7 +3260,12 @@ def _compound_parts(
                         )
                     )
                     _compound_parts(
-                        _lex(text), _lex(_mask_quotes(text)), found, depth + 1
+                        _lex(text),
+                        _lex(_mask_quotes(text)),
+                        found,
+                        depth + 1,
+                        repeated,
+                        fed,
                     )
         command, twins, tail = [], [], None
 
@@ -3189,26 +3285,35 @@ def _compound_parts(
         elif twin == "(" or twin in _PROCESS_SUBSTITUTION:
             subshell = twin == "(" and position
             around = None if subshell else (command, twins, tail)
-            stack.append((")", index, name, around))
+            stack.append((")", index, name, around, pipe))
+            pipe = False
             command, twins, tail, name, position = [], [], None, None, True
         elif stack and twin == stack[-1][0] and (position or twin == ")"):
-            _closer, start, owner, around = stack.pop()
+            closer, start, owner, around, piped = stack.pop()
             close()
             if around is None:
                 tail = (words[start : index - 1], owner)
+                closed = ((tail[0], masked[start : index - 1]), piped)
+                if repeated is not None and (owner or closer == "done"):
+                    repeated.append(tail[0])
             else:
                 command, twins, tail = around
             position = False
         elif twin in _SEPARATORS or not twin.strip(";&|"):
             # A `)` that closes nothing here ends a `case` pattern.
+            empty = not command
             close()
+            # A newline after a `|` arrives as `;` and keeps the pipe.
+            piped_command = pipe = (twin.startswith("|") and twin != "||") or (
+                pipe and empty
+            )
             position = True
         elif not position:
             command.append(word)
             twins.append(twin)
         elif twin in _GROUP_CLOSERS:
-            stack.append((_GROUP_CLOSERS[twin], index, name, None))
-            name = None
+            stack.append((_GROUP_CLOSERS[twin], index, name, None, pipe))
+            name, pipe = None, False
         elif twin == "function":
             name = " ".join(words[index : index + 1])
             index += 1
@@ -3242,6 +3347,28 @@ def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> b
                 seen.add(word)
                 pending.append(functions[word])
     return guarded
+
+
+def _late_or_fed(words: list[str], masked: list[str]) -> tuple[bool, list[_Words]]:
+    """Read what the per-segment checks cannot place in order or see as fed.
+
+    The first value is whether a loop or a function body runs a guarded
+    command. The second is each shell, with its twins, inside a group, `if`,
+    loop, subshell or function that a pipe or redirection feeds.
+    """
+
+    functions: dict[str | None, list[str]] = {}
+    repeated: list[list[str]] = []
+    fed: list[_Words] = []
+    _compound_parts(words, masked, (functions, [], []), 0, repeated, fed)
+    late = any(_runs_guarded(body, functions) for body in repeated)
+    shells = [
+        (segment, twins)
+        for body in fed
+        for segment, twins in _segments(*body)
+        if _reads_commands_from_input(segment, twins, True)
+    ]
+    return late, shells
 
 
 def _compound_redirection(words: list[str], masked: list[str]) -> str | None:
@@ -3359,9 +3486,12 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
 
     # As typed, with the here-document bodies the next step cuts out.
     typed = command
+    documents: list[str] = []
     try:
         command = _drop_quote_dollars(
-            _newlines_to_separators(_join_continuations(_strip_comments(command)))
+            _newlines_to_separators(
+                _join_continuations(_strip_comments(command, documents))
+            )
         )
         words = _lex(command)
         masked = _lex(_mask_quotes(command))
@@ -3479,6 +3609,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # The segments a pipe feeds, and whether a `trap` saved a guarded string.
     piped: set[int] = set()
     trapped = False
+    reads_input = False
     try:
         segments, eval_words = _eval_segments(
             _segments(*_arithmetic_assignments(words, masked), piped), piped=piped
@@ -3568,20 +3699,12 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         in_string = before is not None
         fed_shell = _reads_commands_from_input(segment, twins, id(segment) in piped)
         in_string = in_string or fed_shell
+        reads_input = reads_input or fed_shell
         # The words that set up the shell: all of them for one reading its input.
         if fed_shell and _names_guarded(typed):
             before = segment
         if before is not None and _gives_a_run_string_a_variable(before):
-            print(
-                "Blocked: a variable set in front of a shell (`NAME=value bash "
-                "-c '...'`), or a shell told to export what it assigns (`bash "
-                "-a -c '...'`), is in the environment of the git, gh, python3 "
-                "or ruff command inside the string: `GIT_EXTERNAL_DIFF=prog "
-                "bash -c 'git diff HEAD~1 HEAD'` runs prog once per changed "
-                "path. Run the command without the variable or the option "
-                "(#806).",
-                file=sys.stderr,
-            )
+            print(_given_a_variable_refusal(), file=sys.stderr)
             return 2
         if exported and (_runs_git(segment) or _gated_prefix(segment) or in_string):
             print(
@@ -3677,16 +3800,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             trapped = True
         cleared = _clears_settings_env(segment, fed_shell)
         if cleared is not None:
-            print(
-                f"Blocked: `{cleared}` runs git without the GIT_CONFIG_* "
-                "variables that set safe.bareRepository=explicit from "
-                ".claude/settings.json. That setting stops git from using a bare "
-                "repository folder a branch commits, whose config can name a "
-                "program for git to run while it renders a diff: `env -i git "
-                "log -p` or `env -u GIT_CONFIG_COUNT git log -p` inside such a "
-                "folder runs it. Run git without clearing its environment (#705).",
-                file=sys.stderr,
-            )
+            print(_cleared_refusal(cleared), file=sys.stderr)
             return 2
         if not _runs_git(segment):
             # `env -C /tmp sh -c 'git diff -- x .env'` runs no git word here.
@@ -3939,9 +4053,61 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             )
             return 2
 
+    try:
+        late, fed_shells = _late_or_fed(words, masked)
+    except (_Unreadable, ValueError) as unreadable:
+        print(f"Blocked: {unreadable}", file=sys.stderr)
+        return 2
+    for segment, _twins in fed_shells:
+        if _names_guarded(typed) and _gives_a_run_string_a_variable(segment):
+            print(_given_a_variable_refusal(), file=sys.stderr)
+            return 2
+        dropped = _clears_settings_env(segment, True)
+        if dropped is not None:
+            print(_cleared_refusal(dropped), file=sys.stderr)
+            return 2
+    changes = exported or stripped or reached is not None
+    if fed_shells and changes:
+        print(
+            "Blocked: a pipe or redirection feeds a shell inside a group, `if`, "
+            "loop, subshell or function, and this string also exports, unsets or "
+            "reassigns a variable that reaches what the shell runs. Run the two "
+            "in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
+    if late and changes:
+        print(
+            "Blocked: a function or loop body runs git, gh, python3 or ruff, and "
+            "this string also exports, unsets or reassigns a variable that "
+            "reaches it: `f() { git diff; }; export GIT_EXTERNAL_DIFF=prog; f` "
+            "runs prog. Run the two in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
+    # A shell that reads its input may be reading any here-document here
+    # (`bash <<EOF`, `cat <<EOF | bash`), so each is checked as a command.
+    for text in documents if reads_input or fed_shells else []:
+        if not _names_guarded(text):
+            continue
+        checks[0] += 1
+        if depth >= _MAX_STRING_DEPTH or checks[0] > _MAX_STRING_CHECKS:
+            print(
+                "Blocked: this command nests or repeats more here-documents and "
+                "command strings than this hook reads. Run them on their own.",
+                file=sys.stderr,
+            )
+            return 2
+        if _decide(text, depth + 1, checks):
+            print(
+                "Blocked: that refusal is for the body of a here-document, which "
+                "a shell in this command reads and runs.",
+                file=sys.stderr,
+            )
+            return 2
     # A trap body runs later, with whatever the shell holds by then, so a
     # change made after the `trap` reaches it too.
-    if trapped and (exported or stripped or reached is not None):
+    if trapped and changes:
         print(
             "Blocked: a `trap` saves a command that runs git, gh, python3 or ruff "
             "later, and this string also exports, unsets or reassigns a variable "
@@ -3951,10 +4117,8 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             file=sys.stderr,
         )
         return 2
-    try:
-        compound = _compound_redirection(words, masked)
-    except (_Unreadable, ValueError) as unreadable:
-        compound = f"Blocked: {unreadable}"
+    # `_late_or_fed` has read the same words, so this cannot raise.
+    compound = _compound_redirection(words, masked)
     if compound is not None:
         print(compound, file=sys.stderr)
         return 2
