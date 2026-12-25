@@ -12,5 +12,5 @@
   "requirements": [
     "python-socketio==5.19.0"
   ],
-  "version": "2026.12.0"
+  "version": "2026.12.1"
 }
