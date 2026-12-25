@@ -1416,6 +1416,11 @@ _FED = "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | "
         "echo 'git diff HEAD' | { true; GIT_EXTERNAL_DIFF=prog bash; }",
         "f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=prog; f",
         "for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=prog; done",
+        "for i in 1 2; do bash <<'EOF'\ngit diff HEAD\nEOF\n"
+        "export GIT_EXTERNAL_DIFF=prog; done",
+        "f() { bash <<'EOF'\ngit diff HEAD\nEOF\n}; export GIT_EXTERNAL_DIFF=prog; f",
+        "while read x; do cat <<'EOF' | bash\ngit diff HEAD\nEOF\n"
+        "export GIT_EXTERNAL_DIFF=prog; done",
         "bash <<'EOF'\ngit diff --output=marker HEAD\nEOF",
         "bash <<'EOF'\nGIT_EXTERNAL_DIFF=prog git diff HEAD\nEOF",
         "cat <<'EOF' | bash\ngit diff --output=marker HEAD\nEOF",
@@ -1555,6 +1560,9 @@ def test_a_changed_setting_reaches_git_inside_a_command_string(
         "cat <<'EOF'\ngit diff --output=marker HEAD\nEOF",
         "bash <<'EOF'\ngit status\nEOF",
         "bash <<'EOF'\necho hi\nEOF",
+        # The loop's shell reads nothing guarded, or nothing reads the document.
+        "for i in 1 2; do bash <<'EOF'\necho hi\nEOF\nexport FOO=1; done",
+        "for i in 1 2; do cat <<'EOF'\ngit diff HEAD\nEOF\nexport FOO=1; done",
     ],
 )
 def test_a_shell_that_exports_nothing_to_git_is_left_alone(command: str) -> None:

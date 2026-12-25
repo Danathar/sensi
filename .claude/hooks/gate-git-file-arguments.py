@@ -3223,7 +3223,7 @@ def _compound_parts(
     masked: list[str],
     found: tuple[dict[str | None, list[str]], list[_Unit], list[str]],
     depth: int,
-    repeated: list[list[str]] | None = None,
+    repeated: list[_Words] | None = None,
     fed: list[_Words] | None = None,
 ) -> None:
     """Collect the groups, function bodies and simple commands of a command line.
@@ -3341,7 +3341,7 @@ def _compound_parts(
                 tail = (words[start : index - 1], owner)
                 closed = ((tail[0], masked[start : index - 1]), piped)
                 if repeated is not None and (owner or closer == "done"):
-                    repeated.append(tail[0])
+                    repeated.append(closed[0])
             else:
                 command, twins, tail = around
             position = False
@@ -3395,26 +3395,36 @@ def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> b
     return guarded
 
 
-def _late_or_fed(words: list[str], masked: list[str]) -> tuple[bool, list[_Words]]:
+def _late_or_fed(
+    words: list[str], masked: list[str]
+) -> tuple[bool, list[_Words], bool]:
     """Read what the per-segment checks cannot place in order or see as fed.
 
     The first value is whether a loop or a function body runs a guarded
     command. The second is each shell, with its twins, inside a group, `if`,
-    loop, subshell or function that a pipe or redirection feeds.
+    loop, subshell or function that a pipe or redirection feeds. The third is
+    whether a loop or a function body holds a shell reading its input.
     """
 
     functions: dict[str | None, list[str]] = {}
-    repeated: list[list[str]] = []
+    repeated: list[_Words] = []
     fed: list[_Words] = []
     _compound_parts(words, masked, (functions, [], []), 0, repeated, fed)
-    late = any(_runs_guarded(body, functions) for body in repeated)
+    late = any(_runs_guarded(body, functions) for body, _masked in repeated)
+    looped = False
+    for body in repeated:
+        piped: set[int] = set()
+        looped = looped or any(
+            _reads_commands_from_input(segment, twins, id(segment) in piped)
+            for segment, twins in _segments(*body, piped)
+        )
     shells = [
         (segment, twins)
         for body in fed
         for segment, twins in _segments(*body)
         if _reads_commands_from_input(segment, twins, True)
     ]
-    return late, shells
+    return late, shells, looped
 
 
 def _compound_redirection(words: list[str], masked: list[str]) -> str | None:
@@ -4100,7 +4110,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             return 2
 
     try:
-        late, fed_shells = _late_or_fed(words, masked)
+        late, fed_shells, looped_shell = _late_or_fed(words, masked)
     except (_Unreadable, ValueError) as unreadable:
         print(f"Blocked: {unreadable}", file=sys.stderr)
         return 2
@@ -4128,6 +4138,18 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             "this string also exports, unsets or reassigns a variable that "
             "reaches it: `f() { git diff; }; export GIT_EXTERNAL_DIFF=prog; f` "
             "runs prog. Run the two in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
+    # A change written later in a loop or function reaches the shell on the
+    # next pass or call, and the here-document it reads is checked below
+    # without that change.
+    if looped_shell and changes and any(map(_names_guarded, documents)):
+        print(
+            "Blocked: a shell in a loop or function body reads its input, a "
+            "here-document names git, gh, python3 or ruff, and this string also "
+            "exports, unsets or reassigns a variable that reaches it. Run the "
+            "two in separate calls.",
             file=sys.stderr,
         )
         return 2

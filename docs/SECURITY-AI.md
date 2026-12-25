@@ -120,7 +120,9 @@ supply-chain concern.
   pipe or a here-document (`echo 'git diff' | bash`) is refused after an export,
   because what it reads from a pipe is not checked; this holds inside a group,
   `if` or loop too. A here-document body in a command where a shell reads its
-  input is checked as a command of its own. A `trap` that saves a git command
+  input is checked as a command of its own. When that shell stands in a loop or
+  function body and the string exports a name anywhere, a here-document naming a
+  guarded command is refused. A `trap` that saves a git command
   is refused when the string exports a name afterwards, and a function or loop
   body that runs one is refused when the string exports a name anywhere.
   Two of git's allow rows write or read files through git itself. A start
