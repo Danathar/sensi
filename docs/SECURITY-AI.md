@@ -110,7 +110,24 @@ supply-chain concern.
   form, which creates the variable when it is unset; the export family
   (`export NAME=value`, `declare -x`, `typeset -x`, `readonly`), which bash
   applies to every command it runs later in the same string; and `env -S`,
-  which hides the whole invocation inside a single word.
+  which hides the whole invocation inside a single word. `set -a` and `shopt
+  -so allexport` export whatever is assigned after them, so the hook refuses
+  an allow-listed command anywhere later in the string. The environment also
+  reaches a command inside a string a shell runs, so `NAME=value bash -c 'git
+  diff'`, `export NAME=value; bash -c 'git diff'` and `bash -a -c
+  'NAME=value; git diff'` are refused as well. A shell is read under its other
+  names (`rbash`, `b?sh`, `$SHELL`), and one that takes its commands from a
+  pipe or a here-document (`echo 'git diff' | bash`) is refused after an export,
+  because not everything a pipe carries can be read; this holds inside a group,
+  `if` or loop too. A shell with no script runs what it reads on standard
+  input, so where one does, a here-string, each here-document body and the text
+  each `echo` or `printf` prints (`printf 'set -e\ngit diff ...\n' | sh`) are
+  checked as commands of their own, one text at a time. The hook cannot read
+  what a file or another program feeds a shell. When that shell stands in a loop or
+  function body and the string exports a name anywhere, a here-document naming a
+  guarded command is refused. A `trap` that saves a git command
+  is refused when the string exports a name afterwards, and a function or loop
+  body that runs one is refused when the string exports a name anywhere.
   Two of git's allow rows write or read files through git itself. A start
   point after `git checkout -b NAME` makes git write that commit's files over
   the working tree, its copy of the settings file, the hooks and the test
@@ -268,7 +285,7 @@ supply-chain concern.
   same thing under another spelling. A filter that names the bare `env` is
   refused in every spelling of the option, and behind any program that runs
   gh; a filter that names a field (`--jq .title`) is left alone.
-  Two commands the corpus refuses are not on this repository's allow list at
+  Three commands the corpus refuses are not on this repository's allow list at
   all, so the settings file already stops them from running unseen, and the
   corpus test runs their rows only once an allow row reaches them.
   `git push` is an `ask` row, so a person sees each one, and `git push
@@ -276,7 +293,9 @@ supply-chain concern.
   remote branch (`--delete`, `-d`, an empty-source refspec such as
   `:old-branch`, and `--prune`). `git branch` is allowed only in its seven
   listing forms, so `git branch -D` and `-M` and `-f`, which delete, rename
-  and move a local branch, match no allow row and prompt as well.
+  and move a local branch, match no allow row and prompt as well. The
+  `bats` test runner is not used here; the corpus refuses its options that
+  read or write a file outside the checkout, such as `--setup-suite-file`.
 - **Exfiltrate repository content to a third-party service** as a side effect of
   a task — no posting diffs, logs, or fixtures to a pastebin, an external API,
   or an issue in another repository.

@@ -46,9 +46,12 @@ three of their arguments do file I/O that has nothing to do with the repository:
   applies to every command it runs later in the same string; the bare
   `export NAME` (or `declare -x NAME`) that arms a name a *later* command
   assigns to - but not `declare NAME`, `readonly NAME` or `export -n NAME`,
-  which export nothing; `set -a`, which makes every later assignment an
-  exported one without naming a builtin at all; and `env -S`, which hides
-  the whole invocation inside one word. The rule is ordered, which was decided
+  which export nothing; `set -a` or `shopt -so allexport`, which makes every
+  later assignment an exported one without naming a builtin at all; and
+  `env -S`, which hides the whole invocation inside one word. The same
+  environment reaches git inside a string a shell runs, so `NAME=value bash
+  -c 'git diff'`, `export NAME=value; bash -c 'git diff'` and `bash -a -c
+  'NAME=value; git diff'` are refused too (#806). The rule is ordered, which was decided
   in #256: an export reaches only the commands after it in the string, so
   `git diff HEAD; export FOO=1` is not refused.
 
@@ -172,6 +175,11 @@ refused option (`git commit -m "drop git diff --output"`), which is an `ask`
 row and prompts anyway. Strings nested deeper than `_MAX_STRING_DEPTH`, or
 more than `_MAX_STRING_CHECKS` of them in one call, are refused unread,
 because Claude Code runs a command whose hook times out.
+
+A shell with no script takes its commands from standard input. So when one in
+the string reads a pipe or a redirection, each here-document body and what each
+`echo` or `printf` prints is read as a command line as well (#809); see
+`_printed_text`. What a file or another program feeds it cannot be read here.
 
 A program in front that is neither a wrapper nor a gated command reaches the
 same way without a string at all: `setarch x86_64 gh pr view 1 --json number
@@ -968,7 +976,7 @@ _SHIFT_CONTEXTS = ("((", "$[", "${")
 _WORD_END = " \t\n;&|()<>"
 
 
-def _strip_comments(command: str) -> str:
+def _strip_comments(command: str, documents: list[str] | None = None) -> str:
     r"""Return the command with every comment and here-document body removed.
 
     A `#` that begins a word starts a comment bash drops through the end of
@@ -984,7 +992,8 @@ def _strip_comments(command: str) -> str:
     A here-document body is the standard input of its command, not shell
     syntax: a quote or a `#` in it is text, and a line between two bodies runs
     (`git log -1 <<EOF`, `it's`, `EOF`, then a second git line). Each body is
-    cut out through its delimiter line. An unquoted delimiter leaves `$(...)`
+    cut out through its delimiter line, and added to `documents` when given,
+    since a shell that reads one runs it. An unquoted delimiter leaves `$(...)`
     and backticks in the body live, and their commands would be cut out with
     it, so a body that holds one is refused; with a quoted delimiter
     (`<<'EOF'`) the body is literal. A `<<` beside arithmetic or a `${` may be
@@ -1078,7 +1087,7 @@ def _strip_comments(command: str) -> str:
         last = char
         index += 1
         if char == "\n":
-            index = _skip_here_documents(command, index, bodies)
+            index = _skip_here_documents(command, index, bodies, documents)
     return "".join(kept)
 
 
@@ -1123,13 +1132,16 @@ def _here_document_delimiter(command: str, start: int) -> tuple[int, str, bool]:
 
 
 def _skip_here_documents(
-    command: str, index: int, bodies: list[tuple[str, bool, bool]]
+    command: str,
+    index: int,
+    bodies: list[tuple[str, bool, bool]],
+    documents: list[str] | None = None,
 ) -> int:
     """Return the index past the bodies that start at `index`, in order.
 
     Each body runs through the line that is its delimiter (leading tabs
     dropped for `<<-`), or to the end of the string when no line is. `bodies`
-    is emptied.
+    is emptied, and each body's text added to `documents` when given.
     """
 
     for delimiter, strip_tabs, quoted in bodies:
@@ -1138,7 +1150,7 @@ def _skip_here_documents(
             index += len(line) + 1
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                 break
-            lines.append(line)
+            lines.append(line.lstrip("\t") if strip_tabs else line)
         body = "\n".join(lines).replace("\\\n", "")
         if not quoted and ("$(" in body or "`" in body):
             raise _Unreadable(
@@ -1146,6 +1158,8 @@ def _skip_here_documents(
                 "backtick in its body, and this hook does not read a body. Quote "
                 "the delimiter (`<<'EOF'`) or run the inner command on its own."
             )
+        if documents is not None:
+            documents.append(body)
     bodies.clear()
     return index
 
@@ -1299,14 +1313,17 @@ def _punctuation_pieces(run: str) -> list[str]:
     return pieces
 
 
-def _segments(words: list[str], masked: list[str]) -> list[tuple[list[str], list[str]]]:
+def _segments(
+    words: list[str], masked: list[str], piped: set[int] | None = None
+) -> list[tuple[list[str], list[str]]]:
     """Split the words into simple commands at the separators bash honours.
 
     `masked` is the same list lexed from `_mask_quotes`; a word is a separator
     only when its masked twin is, so a quoted `;` or `|` stays a word of its
     command. Each segment is returned with its twins in the same order, so a
     check that needs to know what bash would quote can read the twin of the
-    word it is judging.
+    word it is judging. `piped`, when given, collects the `id` of the word list
+    of each segment whose standard input is a pipe.
     """
 
     found: list[tuple[list[str], list[str]]] = [([], [])]
@@ -1338,7 +1355,16 @@ def _segments(words: list[str], masked: list[str]) -> list[tuple[list[str], list
             found.append(outer.pop())
             continue
         if twin in _SEPARATORS or (twin and set(twin) <= set(";&|")):
+            # An empty segment passes the pipe on: `| (bash)`, and a newline
+            # after the `|`, which arrives here as a `;`.
+            carried = (
+                piped is not None and not found[-1][0] and id(found[-1][0]) in piped
+            )
             found.append(([], []))
+            if piped is not None and (
+                carried or (twin.startswith("|") and twin != "||")
+            ):
+                piped.add(id(found[-1][0]))
             continue
         found[-1][0].append(word)
         found[-1][1].append(twin)
@@ -1722,23 +1748,32 @@ def _exports_a_name(segment: list[str]) -> bool:
 
 
 def _turns_on_allexport(segment: list[str]) -> bool:
-    """Whether this segment is the `set` that makes later assignments exported.
+    """Whether this segment makes the shell export every later assignment.
 
-    `set -a` and `set -o allexport` export every variable assigned after
-    them, so a plain `GIT_EXTERNAL_DIFF=prog` standing as its own command
-    reaches the next git invocation without naming a builtin from
-    `_EXPORT_BUILTINS` at all. Only the arming spellings are read: `set +a`
-    turns it back off and is not matched, which can only leave the flag set
-    for longer than bash would - the over-refusing direction.
+    `set -a`, `set -o allexport` and `shopt -so allexport` do. After one of
+    them a plain `GIT_EXTERNAL_DIFF=prog`, a `read GIT_EXTERNAL_DIFF` or a
+    sourced file reaches the next git without naming a builtin from
+    `_EXPORT_BUILTINS` at all, so a later command is refused with no search
+    for the assignment. Only the arming spellings are read: `set +a` turns it
+    back off and is not matched, which over-refuses.
     """
 
-    words, _wrappers, _assigned = _command_words(segment)
-    if not words or words[0] != "set":
-        return False
+    words = _command_words(segment)[0]
+    if words[:1] == ["shopt"]:
+        return "allexport" in words and any(
+            word.startswith("-") and "s" in word for word in words
+        )
+    # What follows `--` is the shell's positional parameters, not options.
+    options = words[: words.index("--")] if "--" in words else words
+    return options[:1] == ["set"] and _names_allexport(options)
+
+
+def _names_allexport(words: list[str]) -> bool:
+    """Whether `words` hold `allexport`, or an `a` among short options."""
+
     return any(
-        word == "allexport"
-        or (word.startswith("-") and not word.startswith("--") and "a" in word[1:])
-        for word in words[1:]
+        word == "allexport" or (word[:1] == "-" and word[:2] != "--" and "a" in word)
+        for word in words
     )
 
 
@@ -1746,9 +1781,8 @@ def _is_bare_assignment(segment: list[str]) -> bool:
     """Whether this segment is an assignment standing as a command of its own.
 
     `GIT_EXTERNAL_DIFF=prog` with no command after it sets a shell variable,
-    which no child process sees - so it is not refused on its own. Under
-    `set -a` it sets an environment one, and `_turns_on_allexport` is what
-    tells the two apart.
+    which no child process sees - so it is not refused on its own, unless
+    the name is one that is already exported (`_assigns_a_reaching_name`).
     """
 
     words, wrappers, assigned = _command_words(segment)
@@ -2084,22 +2118,27 @@ def _drops_settings_env(segment: list[str]) -> bool:
     return False
 
 
-def _clears_settings_env(segment: list[str]) -> str | None:
+def _clears_settings_env(segment: list[str], fed: bool = False) -> str | None:
     """Return the `env` or `exec` option that starts git without the settings env.
 
     `env -i` / `--ignore-environment` / a bare `-` start the command with an
     empty environment, `env -u NAME` / `--unset=NAME` with a `GIT_CONFIG_*`
     name start it without that name, and bash's `exec -c` runs it with an
-    empty environment. Only an `env` or `exec` with a git word after it is
-    read, so `git log -S env` is not a wrapper.
+    empty environment. Only an `env` or `exec` with a git word, or a string
+    a shell runs, after it is read, so `git log -S env` is not a wrapper.
+    `fed` says the segment is a shell reading commands from its input, which
+    counts the same.
     """
 
     for index, word in enumerate(segment):
         name = _wrapper_name(word)
-        if name not in ("env", "exec") or not _runs_git(segment[index + 1 :]):
+        after = segment[index + 1 :]
+        if name not in ("env", "exec") or not (
+            fed or _runs_git(after) or _before_a_run_string(after) is not None
+        ):
             continue
         reader = _env_clears_settings if name == "env" else _exec_clears_settings
-        option = reader(segment[index + 1 :])
+        option = reader(after)
         if option is not None:
             return f"{word} {option}"
     return None
@@ -2296,6 +2335,34 @@ def _wrapper_refusal(program: str, option: str) -> str:
         "runs prog; `systemd-run` starts its command in the home folder. It "
         "is the `cd` refused here, spelled as an option of the wrapper. Run "
         "git from the checkout without it."
+    )
+
+
+def _given_a_variable_refusal() -> str:
+    """Return the refusal for a shell handed a variable or told to export."""
+
+    return (
+        "Blocked: a variable set in front of a shell (`NAME=value bash "
+        "-c '...'`), or a shell told to export what it assigns (`bash "
+        "-a -c '...'`), is in the environment of the git, gh, python3 "
+        "or ruff command inside the string: `GIT_EXTERNAL_DIFF=prog "
+        "bash -c 'git diff HEAD~1 HEAD'` runs prog once per changed "
+        "path. Run the command without the variable or the option "
+        "(#806)."
+    )
+
+
+def _cleared_refusal(cleared: str) -> str:
+    """Return the refusal for `cleared`, which drops the settings env."""
+
+    return (
+        f"Blocked: `{cleared}` runs git without the GIT_CONFIG_* "
+        "variables that set safe.bareRepository=explicit from "
+        ".claude/settings.json. That setting stops git from using a bare "
+        "repository folder a branch commits, whose config can name a "
+        "program for git to run while it renders a diff: `env -i git "
+        "log -p` or `env -u GIT_CONFIG_COUNT git log -p` inside such a "
+        "folder runs it. Run git without clearing its environment (#705)."
     )
 
 
@@ -2865,6 +2932,247 @@ def _spelled_strings(word: str) -> list[str]:
     return [text for text in texts if _names_guarded(text)]
 
 
+# The shells that take `-a` and `-o allexport` as options of their own, or are
+# near enough to be read as one.
+_SHELLS = frozenset(
+    {"bash", "rbash", "sh", "dash", "ash", "zsh", "ksh", "mksh", "fish", "csh", "tcsh"}
+)
+# The programs and builtins that run a string they are given, in the
+# environment they were started with. Text handed to any other command
+# (`LC_ALL=C grep 'git diff' docs`) is not run, so it is not read here.
+_STRING_PROGRAMS = _SHELLS | frozenset(
+    {"eval", "trap", "script", "su", "runuser", "flock", "watch"}
+)
+# The programs that run what they read from standard input. `.` and `source`
+# do when the file they are given is /dev/stdin.
+_INPUT_PROGRAMS = _SHELLS | frozenset({"script", "su", "runuser", ".", "source"})
+# Programs that start the one named after their options, and are not wrappers
+# the permission matcher steps over.
+_LAUNCHERS = frozenset(
+    {"busybox", "setsid", "ionice", "chrt", "taskset", "flock", "sudo", "doas"}
+    | {"unshare", "nsenter", "strace"}
+)
+
+# The options of each wrapper whose value is the next word: a short one that
+# ends its cluster, or a long one with no `=`, abbreviated or not. `env -S` is
+# left out because its value is the command line env runs.
+_WRAPPER_VALUE_OPTIONS = {
+    "env": re.compile(r"-[i0v]*[uCa]|--(u|c|a)[a-z0-9-]*"),
+    "exec": re.compile(r"-[cl]*a"),
+    "nice": re.compile(r"-n|--a[a-z]*"),
+    "stdbuf": re.compile(r"-[ioe]|--[ioe][a-z]*"),
+    "time": re.compile(r"-[apqv]*[fo]|--[fo][a-z]*"),
+    "timeout": re.compile(r"-[fpv]*[ks]|--[ks][a-z-]*"),
+    "xargs": re.compile(r"-[0oprtx]*[adEILnPs]|--(a|d|process|max-[apc])[a-z-]*"),
+}
+
+
+def _is_program(word: str, programs: frozenset[str]) -> bool:
+    """Whether bash can run one of `programs` from the word `word`.
+
+    By name, as the end of a path, or as a wildcard or brace spelling of it
+    (`/bin/b?sh`), as `_glob_names` reads the guarded names.
+    """
+
+    for form in _brace_forms(word) or [word]:
+        name = _wrapper_name(form)
+        if name in programs:
+            return True
+        if _GLOB.isdisjoint(name) or not name.strip("*?"):
+            continue
+        pattern = _GLOB_BRACKET.sub("?", name)
+        if any(fnmatch.fnmatchcase(program, pattern) for program in programs):
+            return True
+    return False
+
+
+def _expanded_program(segment: list[str]) -> bool:
+    """Whether the program `segment` runs is named by an expansion.
+
+    `$SHELL -c`, `"$BASH" -c` and `$(command -v bash) -c` can each be a shell,
+    so they are read as one. Only the command word is asked, or behind a
+    wrapper the first word after the wrapper's options and numbers.
+    """
+
+    if segment[:1] == ["$"]:
+        return True
+    words, wrappers, _assigned = _command_words(segment)
+    for word in words:
+        if wrappers and (word.startswith("-") or _WRAPPER_NUMBER.fullmatch(word)):
+            continue
+        return "$" in word or "`" in word
+    return False
+
+
+def _wrapped_expansion(words: list[str], wrapper: str) -> bool:
+    """Whether the program `wrapper` starts from `words` is named by an expansion.
+
+    Steps over the wrapper's options with their values, the time limit of
+    `timeout`, and assignments, so `env -u X $SHELL` counts and the argument in
+    `xargs grep "$PATTERN"` does not. A wrapper started by a wrapper is read the
+    same way. Behind a launcher, whose options are not listed, any expansion
+    counts.
+    """
+
+    name = _wrapper_name(wrapper)
+    limit = name == "timeout"
+    rest = list(words)
+    while rest:
+        word = rest.pop(0)
+        if word.startswith("-"):
+            takes_value = _WRAPPER_VALUE_OPTIONS.get(name)
+            if takes_value is not None and takes_value.fullmatch(word):
+                del rest[:1]
+        elif _ASSIGNMENT.match(word):
+            continue
+        elif limit:
+            limit = False
+        elif _WRAPPER_NUMBER.fullmatch(word):
+            continue  # `timeout $OPTIONS 5 $SHELL`: the limit after an expansion
+        elif _wrapper_name(word) in _COMMAND_WRAPPERS:
+            name = _wrapper_name(word)
+            limit = name == "timeout"
+        elif _wrapper_name(word) in _LAUNCHERS:
+            return any("$" in later or "`" in later for later in rest)
+        else:
+            return "$" in word or "`" in word
+    return False
+
+
+def _reads_commands_from_input(
+    segment: list[str], twins: list[str], piped: bool
+) -> bool:
+    """Whether `segment` is a shell that takes commands from a pipe or redirection.
+
+    `echo 'git diff' | bash` and `bash <<EOF` run git in the environment bash
+    was given, and no string stands after the shell's name to say so. Any
+    such shell counts, whatever arrives on its standard input.
+    """
+
+    if not (piped or any(twin.startswith("<") for twin in twins)):
+        return False
+    words, wrappers, _assigned = _command_words(segment)
+    if wrappers:
+        expanded = _wrapped_expansion(words, wrappers[-1])
+    else:
+        expanded = _expanded_program(segment)
+    if expanded or any(_is_program(word, _INPUT_PROGRAMS) for word in words[:1]):
+        return True
+    if not (wrappers or (words and _wrapper_name(words[0]) in _LAUNCHERS)):
+        return False
+    # Behind a wrapper the shell may follow an option's value (`env -u X
+    # bash`). `.` and `source` are left out: there `.` is a folder (`find .`).
+    return any(_is_program(word, _INPUT_PROGRAMS - {".", "source"}) for word in words)
+
+
+# `echo`'s own options, and one conversion of a printf format, `%%` included.
+_ECHO_OPTION = re.compile(r"-[neE]+")
+_PRINTF_CONVERSION = re.compile(
+    r"%(?:%|[-+ #0]*(?:\*|[0-9]+)?(?:\.(?:\*|[0-9]*))?[A-Za-z])"
+)
+
+
+def _printf_output(template: str, values: list[str]) -> str:
+    """Return what `printf template values...` prints, near enough to read it.
+
+    Each conversion prints its value as written, and the format is used again
+    while values are left, as printf does.
+    """
+
+    template = _decode_ansi_c(template)
+    left = list(values)
+
+    def convert(match: re.Match[str]) -> str:
+        conversion = match.group()
+        if conversion == "%%":
+            return "%"
+        del left[: conversion.count("*")]
+        value = left.pop(0) if left else ""
+        return _decode_ansi_c(value) if conversion.endswith("b") else value
+
+    printed = [_PRINTF_CONVERSION.sub(convert, template)]
+    while left and len(left) < len(values):
+        values = list(left)
+        printed.append(_PRINTF_CONVERSION.sub(convert, template))
+    return "".join(printed)
+
+
+def _printed_text(segment: list[str]) -> str | None:
+    r"""Return the text an `echo` or `printf` prints, or None for another command.
+
+    `printf 'set -e\ngit diff ...\n' | sh` runs git on a line of its own, while
+    the word as typed holds `ngit`, which names nothing (#809). Backslash
+    escapes are decoded for `echo` without `-e` too, as some shells do.
+    """
+
+    words = _command_words(segment)[0]
+    name = _wrapper_name(words[0]) if words else ""
+    operands = words[1:]
+    if name == "echo":
+        while operands and _ECHO_OPTION.fullmatch(operands[0]):
+            operands = operands[1:]
+        return _decode_ansi_c(" ".join(operands))
+    if name == "printf":
+        if operands[:1] == ["--"]:
+            operands = operands[1:]
+        # `printf -v NAME` stores its text and prints nothing.
+        if operands and operands[0] != "-v":
+            return _printf_output(operands[0], operands[1:])
+    return None
+
+
+def _expansion_takes_a_string(words: list[str]) -> bool:
+    """Whether an expansion in `words` stands before a `-c` option.
+
+    `env -u X $SHELL -c` and `setsid $SHELL -c` put the shell behind a value or
+    a launcher, where `_expanded_program` does not look.
+    """
+
+    expanded = False
+    for word in words:
+        cluster = _SHORT_CLUSTER.match(word)
+        if expanded and cluster is not None and "c" in cluster.group():
+            return True
+        expanded = expanded or "$" in word or "`" in word
+    return False
+
+
+def _before_a_run_string(segment: list[str]) -> list[str] | None:
+    """Return the words before a guarded command string this segment runs.
+
+    `bash -c 'git diff HEAD'` runs git in the environment bash was given, and
+    the string is otherwise read as though it stood alone. None when no
+    program in `_STRING_PROGRAMS`, or named by an expansion, stands before such
+    a string.
+    """
+
+    for index, word in enumerate(segment):
+        if _command_strings(word) and (
+            any(_is_program(before, _STRING_PROGRAMS) for before in segment[:index])
+            or _expanded_program(segment[:index])
+            or _expansion_takes_a_string(segment[: index + 1])
+        ):
+            return segment[:index]
+    return None
+
+
+def _gives_a_run_string_a_variable(before: list[str]) -> bool:
+    """Whether the words before a run string set a variable git inside it reads.
+
+    `GIT_EXTERNAL_DIFF=prog bash -c 'git diff'` sets it in front of the shell,
+    and `bash -a -c 'GIT_EXTERNAL_DIFF=prog; git diff'` has the shell export
+    what the string assigns.
+    """
+
+    return any(_ASSIGNMENT.match(word) for word in before) or (
+        (
+            any(_is_program(word, _SHELLS) for word in before)
+            or any("$" in word or "`" in word for word in before)
+        )
+        and _names_allexport(before)
+    )
+
+
 def _runs_git(words: list[str]) -> bool:
     """Whether `words` name git at all, whichever subcommand follows."""
 
@@ -2893,7 +3201,9 @@ def _runs_gated_git(words: list[str]) -> bool:
 
 
 def _eval_segments(
-    segments: list[tuple[list[str], list[str]]], depth: int = 0
+    segments: list[tuple[list[str], list[str]]],
+    depth: int = 0,
+    piped: set[int] | None = None,
 ) -> tuple[list[tuple[list[str], list[str]]], list[str]]:
     """Put the commands an `eval` runs after it, and return their words too.
 
@@ -2938,7 +3248,9 @@ def _eval_segments(
         # Words and twins that do not pair up raise ValueError in the strict
         # zips below, which the caller refuses.
         inner, more = _eval_segments(
-            _segments(*_arithmetic_assignments(spelled, masked)), depth + 1
+            _segments(*_arithmetic_assignments(spelled, masked), piped),
+            depth + 1,
+            piped,
         )
         found.extend(inner)
         inner_words.extend(spelled + more)
@@ -2964,6 +3276,7 @@ _COMMAND_LEADERS = frozenset({"then", "do", "else", "elif", "!", "time"})
 _STRING_RUNNERS = frozenset({"eval", "trap"})
 
 _Unit = tuple[list[str] | None, list[str], list[str]]
+_Words = tuple[list[str], list[str]]
 
 
 def _compound_parts(
@@ -2971,6 +3284,8 @@ def _compound_parts(
     masked: list[str],
     found: tuple[dict[str | None, list[str]], list[_Unit], list[str]],
     depth: int,
+    repeated: list[_Words] | None = None,
+    fed: list[_Words] | None = None,
 ) -> None:
     """Collect the groups, function bodies and simple commands of a command line.
 
@@ -2982,6 +3297,11 @@ def _compound_parts(
     `> .env`. A function is `NAME ()` or `function NAME` before a compound
     body, `{ ...; }` or another. The command line `eval` or `trap` runs is
     read the same way, so a function defined there is called later.
+
+    `repeated`, when given, collects the bodies of loops and functions, which
+    can run after a command written later. `fed`, when given, collects the
+    words and twins of each compound that a pipe or a `<` after its closing
+    word feeds.
     """
 
     functions, units, every = found
@@ -2991,11 +3311,16 @@ def _compound_parts(
     pairs = list(zip(words, masked, strict=True))
     # Each open compound: the word that closes it, where its body starts, the
     # function it is the body of, and for a `$(`, `<(` or `>(` the command
-    # around it, which goes on after the `)`.
-    stack: list[tuple[str, int, str | None, tuple | None]] = []
+    # around it, which goes on after the `)`. Last, whether a pipe feeds it.
+    stack: list[tuple[str, int, str | None, tuple | None, bool]] = []
+    pipe = False
+    # The words and twins of the compound `tail` closes, and whether piped.
+    closed: tuple[_Words, bool] | None = None
     command: list[str] = []
     twins: list[str] = []
     tail: tuple[list[str], str | None] | None = None
+    # Whether a pipe feeds the command being read.
+    piped_command = False
     name: str | None = None
     position = True
 
@@ -3007,9 +3332,22 @@ def _compound_parts(
             body, owner = tail
             units.append((body, command, twins))
             functions[owner] = body
+            if (
+                fed is not None
+                and closed is not None
+                and (closed[1] or any(twin.startswith("<") for twin in twins))
+            ):
+                fed.append(closed[0])
         else:
             units.append((None, command, twins))
             runs = _command_words(command)[0]
+            if (
+                fed is not None
+                and runs
+                and runs[0] in functions
+                and (piped_command or any(twin.startswith("<") for twin in twins))
+            ):
+                fed.append((functions[runs[0]], functions[runs[0]]))
             if runs and runs[0] in _STRING_RUNNERS:
                 operands = runs[1:]
                 while operands and operands[0].startswith("-"):
@@ -3029,7 +3367,12 @@ def _compound_parts(
                         )
                     )
                     _compound_parts(
-                        _lex(text), _lex(_mask_quotes(text)), found, depth + 1
+                        _lex(text),
+                        _lex(_mask_quotes(text)),
+                        found,
+                        depth + 1,
+                        repeated,
+                        fed,
                     )
         command, twins, tail = [], [], None
 
@@ -3049,26 +3392,35 @@ def _compound_parts(
         elif twin == "(" or twin in _PROCESS_SUBSTITUTION:
             subshell = twin == "(" and position
             around = None if subshell else (command, twins, tail)
-            stack.append((")", index, name, around))
+            stack.append((")", index, name, around, pipe))
+            pipe = False
             command, twins, tail, name, position = [], [], None, None, True
         elif stack and twin == stack[-1][0] and (position or twin == ")"):
-            _closer, start, owner, around = stack.pop()
+            closer, start, owner, around, piped = stack.pop()
             close()
             if around is None:
                 tail = (words[start : index - 1], owner)
+                closed = ((tail[0], masked[start : index - 1]), piped)
+                if repeated is not None and (owner or closer == "done"):
+                    repeated.append(closed[0])
             else:
                 command, twins, tail = around
             position = False
         elif twin in _SEPARATORS or not twin.strip(";&|"):
             # A `)` that closes nothing here ends a `case` pattern.
+            empty = not command
             close()
+            # A newline after a `|` arrives as `;` and keeps the pipe.
+            piped_command = pipe = (twin.startswith("|") and twin != "||") or (
+                pipe and empty
+            )
             position = True
         elif not position:
             command.append(word)
             twins.append(twin)
         elif twin in _GROUP_CLOSERS:
-            stack.append((_GROUP_CLOSERS[twin], index, name, None))
-            name = None
+            stack.append((_GROUP_CLOSERS[twin], index, name, None, pipe))
+            name, pipe = None, False
         elif twin == "function":
             name = " ".join(words[index : index + 1])
             index += 1
@@ -3102,6 +3454,38 @@ def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> b
                 seen.add(word)
                 pending.append(functions[word])
     return guarded
+
+
+def _late_or_fed(
+    words: list[str], masked: list[str]
+) -> tuple[bool, list[_Words], bool]:
+    """Read what the per-segment checks cannot place in order or see as fed.
+
+    The first value is whether a loop or a function body runs a guarded
+    command. The second is each shell, with its twins, inside a group, `if`,
+    loop, subshell or function that a pipe or redirection feeds. The third is
+    whether a loop or a function body holds a shell reading its input.
+    """
+
+    functions: dict[str | None, list[str]] = {}
+    repeated: list[_Words] = []
+    fed: list[_Words] = []
+    _compound_parts(words, masked, (functions, [], []), 0, repeated, fed)
+    late = any(_runs_guarded(body, functions) for body, _masked in repeated)
+    looped = False
+    for body in repeated:
+        piped: set[int] = set()
+        looped = looped or any(
+            _reads_commands_from_input(segment, twins, id(segment) in piped)
+            for segment, twins in _segments(*body, piped)
+        )
+    shells = [
+        (segment, twins)
+        for body in fed
+        for segment, twins in _segments(*body)
+        if _reads_commands_from_input(segment, twins, True)
+    ]
+    return late, shells, looped
 
 
 def _compound_redirection(words: list[str], masked: list[str]) -> str | None:
@@ -3217,9 +3601,15 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     counts the strings read so far in this call, shared by every level.
     """
 
+    # As typed, with the here-document bodies the next step cuts out. What
+    # each `echo` and `printf` prints is added to `documents` further down.
+    typed = command
+    documents: list[str] = []
     try:
         command = _drop_quote_dollars(
-            _newlines_to_separators(_join_continuations(_strip_comments(command)))
+            _newlines_to_separators(
+                _join_continuations(_strip_comments(command, documents))
+            )
         )
         words = _lex(command)
         masked = _lex(_mask_quotes(command))
@@ -3305,7 +3695,6 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # every git segment: `git status >.claude/settings.json` is allow-listed
     # and truncates the file as surely as `git diff` would.
     exported = False
-    allexport = False
     # A `GIT_CONFIG_*` name an earlier segment took out of the environment
     # (`unset`, `export -n`, `declare +x`). Ordered like `exported`: a removal
     # after the git command cannot reach it.
@@ -3335,9 +3724,13 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # runs them and git never receives them, so the operand scan below does
     # not read them as paths outside the repository.
     stepped_over: list[str] = []
+    # The segments a pipe feeds, and whether a `trap` saved a guarded string.
+    piped: set[int] = set()
+    trapped = False
+    reads_input = False
     try:
         segments, eval_words = _eval_segments(
-            _segments(*_arithmetic_assignments(words, masked))
+            _segments(*_arithmetic_assignments(words, masked), piped), piped=piped
         )
     except (_Unreadable, ValueError) as unreadable:
         # A string eval runs that this cannot read the way bash does (an
@@ -3418,12 +3811,31 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         stepped_over.extend(
             word for word in _command_words(segment)[1] if _is_system_wrapper(word)
         )
-        if exported and (_runs_git(segment) or _gated_prefix(segment)):
+        # What the shell holds here also reaches a git inside a string this
+        # segment has a shell run, which was checked above as if it stood alone.
+        before = _before_a_run_string(segment)
+        in_string = before is not None
+        fed_shell = _reads_commands_from_input(segment, twins, id(segment) in piped)
+        in_string = in_string or fed_shell
+        reads_input = reads_input or fed_shell
+        # What an `echo` or `printf` prints may be what a shell reads. A word
+        # that is all of it was checked above as a command string.
+        printed = _printed_text(segment)
+        if printed is not None and printed not in segment:
+            documents.append(printed)
+        fed_guarded = fed_shell and any(map(_names_guarded, documents))
+        # The words that set up the shell: all of them for one reading its input.
+        if fed_guarded or (fed_shell and _names_guarded(typed)):
+            before = segment
+        if before is not None and _gives_a_run_string_a_variable(before):
+            print(_given_a_variable_refusal(), file=sys.stderr)
+            return 2
+        if exported and (_runs_git(segment) or _gated_prefix(segment) or in_string):
             print(
                 "Blocked: an exported name earlier in this string (`export "
                 "NAME=value`, `declare -x`, `typeset -x`, `readonly`, a bare "
-                "`export NAME` a later command assigns to, or any assignment "
-                "after `set -a`) is "
+                "`export NAME` a later command assigns to, or anything after "
+                "`set -a` or `shopt -so allexport`) is "
                 "in the environment of this command, which is the reach of a "
                 "leading `NAME=value` written after the command name instead of "
                 "before it: `export GIT_EXTERNAL_DIFF=prog; git diff HEAD~1 HEAD` "
@@ -3442,7 +3854,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         # the shell does not outlive a Bash call, so an export can only reach
         # a later command of the same string, and refusing the earlier one
         # would refuse a command the export cannot touch.
-        if stripped and _runs_git(segment):
+        if stripped and (_runs_git(segment) or in_string):
             print(
                 "Blocked: an earlier command in this string (`unset`, `export -n` "
                 "or `declare +x` naming a GIT_CONFIG_* variable) takes the "
@@ -3455,7 +3867,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 file=sys.stderr,
             )
             return 2
-        if reached is not None and (_runs_git(segment) or _gated_prefix(segment)):
+        if reached is not None and (
+            _runs_git(segment) or _gated_prefix(segment) or in_string
+        ):
             print(
                 f"Blocked: an earlier command in this string gives `{reached}` "
                 "a new value, and the name is already exported, so bash hands "
@@ -3476,6 +3890,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             _runs_git(segment)
             or _gated_prefix(segment)
             or any(_command_strings(word) for word in segment)
+            or fed_guarded
         ):
             if _SESSION_OUTSIDE:
                 print(_session_outside_refusal(), file=sys.stderr)
@@ -3496,15 +3911,22 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             reached = _assigns_a_reaching_name(segment, words + eval_words)
         if _drops_settings_env(segment):
             stripped = True
-        if _exports_a_name(segment) or (allexport and _is_bare_assignment(segment)):
+        if _exports_a_name(segment):
             exported = True
         if _turns_on_allexport(segment):
-            allexport = True
+            exported = True
         if _changes_directory(segment):
             moved = True
             here = _directory_after(segment, here, cdpath, changed)
         elif _ran_another_command(segment):
             changed = True
+        words_run = _command_words(segment)[0]
+        if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[1:])):
+            trapped = True
+        cleared = _clears_settings_env(segment, fed_shell)
+        if cleared is not None:
+            print(_cleared_refusal(cleared), file=sys.stderr)
+            return 2
         if not _runs_git(segment):
             # `env -C /tmp sh -c 'git diff -- x .env'` runs no git word here.
             chdir = _env_changes_directory(segment)
@@ -3703,19 +4125,6 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 file=sys.stderr,
             )
             return 2
-        cleared = _clears_settings_env(segment)
-        if cleared is not None:
-            print(
-                f"Blocked: `{cleared}` runs git without the GIT_CONFIG_* "
-                "variables that set safe.bareRepository=explicit from "
-                ".claude/settings.json. That setting stops git from using a bare "
-                "repository folder a branch commits, whose config can name a "
-                "program for git to run while it renders a diff: `env -i git "
-                "log -p` or `env -u GIT_CONFIG_COUNT git log -p` inside such a "
-                "folder runs it. Run git without clearing its environment (#705).",
-                file=sys.stderr,
-            )
-            return 2
         chdir = _env_changes_directory(segment)
         if chdir is not None:
             print(_chdir_refusal(chdir), file=sys.stderr)
@@ -3770,9 +4179,84 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             return 2
 
     try:
-        compound = _compound_redirection(words, masked)
+        late, fed_shells, looped_shell = _late_or_fed(words, masked)
     except (_Unreadable, ValueError) as unreadable:
-        compound = f"Blocked: {unreadable}"
+        print(f"Blocked: {unreadable}", file=sys.stderr)
+        return 2
+    for segment, _twins in fed_shells:
+        if _names_guarded(typed) and _gives_a_run_string_a_variable(segment):
+            print(_given_a_variable_refusal(), file=sys.stderr)
+            return 2
+        dropped = _clears_settings_env(segment, True)
+        if dropped is not None:
+            print(_cleared_refusal(dropped), file=sys.stderr)
+            return 2
+    changes = exported or stripped or reached is not None
+    if fed_shells and changes:
+        print(
+            "Blocked: a pipe or redirection feeds a shell inside a group, `if`, "
+            "loop, subshell or function, and this string also exports, unsets or "
+            "reassigns a variable that reaches what the shell runs. Run the two "
+            "in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
+    if late and changes:
+        print(
+            "Blocked: a function or loop body runs git, gh, python3 or ruff, and "
+            "this string also exports, unsets or reassigns a variable that "
+            "reaches it: `f() { git diff; }; export GIT_EXTERNAL_DIFF=prog; f` "
+            "runs prog. Run the two in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
+    # A change written later in a loop or function reaches the shell on the
+    # next pass or call, and the here-document it reads is checked below
+    # without that change.
+    if looped_shell and changes and any(map(_names_guarded, documents)):
+        print(
+            "Blocked: a shell in a loop or function body reads its input, a "
+            "here-document names git, gh, python3 or ruff, and this string also "
+            "exports, unsets or reassigns a variable that reaches it. Run the "
+            "two in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
+    # A shell that reads its input may be reading any here-document here
+    # (`bash <<EOF`, `cat <<EOF | bash`) or anything an `echo` or `printf`
+    # prints, so each is checked as a command.
+    for text in documents if reads_input or fed_shells else []:
+        if not _names_guarded(text):
+            continue
+        checks[0] += 1
+        if depth >= _MAX_STRING_DEPTH or checks[0] > _MAX_STRING_CHECKS:
+            print(
+                "Blocked: this command nests or repeats more here-documents and "
+                "command strings than this hook reads. Run them on their own.",
+                file=sys.stderr,
+            )
+            return 2
+        if _decide(text, depth + 1, checks):
+            print(
+                "Blocked: that refusal is for text a here-document, `echo` or "
+                "`printf` holds, which a shell in this command reads and runs.",
+                file=sys.stderr,
+            )
+            return 2
+    # A trap body runs later, with whatever the shell holds by then, so a
+    # change made after the `trap` reaches it too.
+    if trapped and changes:
+        print(
+            "Blocked: a `trap` saves a command that runs git, gh, python3 or ruff "
+            "later, and this string also exports, unsets or reassigns a variable "
+            "that reaches it: `trap 'git diff' EXIT; export "
+            "GIT_EXTERNAL_DIFF=prog` runs prog when the shell exits. Run the two "
+            "in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
+    # `_late_or_fed` has read the same words, so this cannot raise.
+    compound = _compound_redirection(words, masked)
     if compound is not None:
         print(compound, file=sys.stderr)
         return 2
