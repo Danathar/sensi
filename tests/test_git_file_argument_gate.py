@@ -1379,6 +1379,79 @@ def test_an_export_reaches_git_in_any_shell_however_it_is_fed(command: str) -> N
     assert completed.returncode == 2, f"{command!r} was not blocked"
 
 
+_HIDDEN = "git diff --no-index /dev/null .env"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"bash <<'EOF'\n{_HIDDEN}\nEOF",
+        f"bash <<< '{_HIDDEN}'",
+        f"printf '{_HIDDEN}\\n' | sh",
+        f"printf 'set -e\\n{_HIDDEN}\\n' | sh",
+        f"printf -- 'set -e\\n{_HIDDEN}\\n' | sh",
+        f"/usr/bin/printf 'set -e\\n{_HIDDEN}\\n' | /bin/sh",
+        "printf 'git %s\\n' 'diff --no-index /dev/null .env' | sh",
+        "printf 'git %s\\n' status 'diff --no-index /dev/null .env' | sh",
+        f"printf '%b' 'set -e\\n{_HIDDEN}' | sh",
+        f"echo -e 'set -e\\n{_HIDDEN}' | bash",
+        f"echo 'set -e\\n{_HIDDEN}' | {{ true; bash; }}",
+        # The text is read after what comes before the shell, and in order.
+        "echo -e 'cd /tmp\\ngit diff -- x .env' | bash",
+        "cd /tmp; bash <<'EOF'\ngit diff -- x .env\nEOF",
+        "cd /tmp; printf 'set -e\\ngit diff -- x .env\\n' | sh",
+        "printf 'set -e\\ngit diff HEAD\\n' | GIT_EXTERNAL_DIFF=prog sh",
+    ],
+)
+def test_text_fed_to_a_shell_is_read_as_commands(command: str) -> None:
+    """A shell with no script runs its input, as though it were typed."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf 'git log -1\\n' | sh",
+        "printf 'set -e\\ngit status\\n' | sh",
+        "printf '%s\\n' 'git status' 'git log -1' | sh",
+        "echo git status | bash",
+        "cd /tmp; echo hi | bash",
+        # No shell reads the text, or printf stores it.
+        f"printf 'set -e\\n{_HIDDEN}\\n' >notes",
+        f"printf 'set -e\\n{_HIDDEN}\\n' | grep bash",
+        f"printf -v line 'set -e\\n{_HIDDEN}\\n' | bash",
+    ],
+)
+def test_harmless_text_or_text_no_shell_reads_is_left_alone(command: str) -> None:
+    """Feeding a shell an allowed command, or printing any text, still works."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+@pytest.mark.parametrize(
+    ("template", "values", "expected"),
+    [
+        ("git diff\\n", [], "git diff\n"),
+        ("%s\\n", ["git diff", "git log"], "git diff\ngit log\n"),
+        ("%s %s\\n", ["git", "diff", "git"], "git diff\ngit \n"),
+        ("%b", ["a\\tb"], "a\tb"),
+        ("%s", ["a\\tb"], "a\\tb"),
+        ("%-*s\\n", ["3", "git"], "git\n"),
+        ("100%% %d\\n", ["7"], "100% 7\n"),
+        ("no conversion\\n", ["ignored"], "no conversion\n"),
+    ],
+)
+def test_printf_output_is_what_printf_prints(
+    template: str, values: list[str], expected: str
+) -> None:
+    """The format's escapes, its conversions and its reuse are all followed."""
+
+    assert _load_gate()._printf_output(template, values) == expected
+
+
 _EXPORT = "export GIT_EXTERNAL_DIFF=prog; "
 _FED = "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | "
 
@@ -1393,6 +1466,27 @@ _FED = "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | "
         "env -u FOO $SHELL -a -c 'GIT_EXTERNAL_DIFF=prog; git diff HEAD'",
         _FED + "env -u FOO $SHELL",
         _FED + "env -u FOO BAR=1 $SHELL",
+        _FED + "$SHELL",
+        _FED + "`command -v bash`",
+        _FED + "$(command -v bash)",
+        _FED + "csh",
+        _FED + "tcsh",
+        _FED + "script",
+        _FED + "su",
+        _FED + "runuser",
+        _FED + "source /dev/stdin",
+        _FED + "busybox sh",
+        _FED + "ionice -c 3 bash",
+        _FED + "sudo bash",
+        _FED + "chrt -b 0 bash",
+        _FED + "taskset 1 bash",
+        _FED + "flock lock bash",
+        _FED + "doas bash",
+        _FED + "unshare -r bash",
+        _FED + "nsenter -t 1 bash",
+        _FED + "strace bash",
+        "HOME=planted; echo 'git log -p' | { true; bash; }",
+        "unset GIT_CONFIG_COUNT; echo 'git log -p' | { true; bash; }",
         _FED + "env -S '$SHELL -s'",
         _FED + "exec -a name $SHELL",
         _FED + "nice -n 5 $SHELL",
@@ -1552,6 +1646,14 @@ def test_a_changed_setting_reaches_git_inside_a_command_string(
         'export FOO=1; ls | xargs -0 -P "$JOBS" grep x',
         'export FOO=1; ls | xargs -I {} timeout "$LIMIT" cp {} "$OUT"',
         "export FOO=1; ls | timeout 5 setsid grep x",
+        "export FOO=1; ls | env",
+        # Nothing guarded is run by the shell or saved by the trap.
+        "echo hi | { true; FOO=1 bash; }",
+        "export FOO=1; trap 'echo bye' EXIT",
+        "cat <<'A' >notes\nit's fine\nA\nbash <<'B'\necho hi\nB",
+        # Nothing is exported around the shell in the group or the loop.
+        "echo 'git status' | { true; bash; }",
+        "for i in 1 2; do bash <<'EOF'\ngit status\nEOF\ndone",
         # No shell in the group, and nothing exported around the body.
         "export FOO=1; ls | { grep bash; }",
         "for f in a b; do git status; done",

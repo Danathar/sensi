@@ -118,9 +118,12 @@ supply-chain concern.
   'NAME=value; git diff'` are refused as well. A shell is read under its other
   names (`rbash`, `b?sh`, `$SHELL`), and one that takes its commands from a
   pipe or a here-document (`echo 'git diff' | bash`) is refused after an export,
-  because what it reads from a pipe is not checked; this holds inside a group,
-  `if` or loop too. A here-document body in a command where a shell reads its
-  input is checked as a command of its own. When that shell stands in a loop or
+  because not everything a pipe carries can be read; this holds inside a group,
+  `if` or loop too. A shell with no script runs what it reads on standard
+  input, so where one does, a here-string, each here-document body and the text
+  each `echo` or `printf` prints (`printf 'set -e\ngit diff ...\n' | sh`) are
+  checked as commands of their own, one text at a time. The hook cannot read
+  what a file or another program feeds a shell. When that shell stands in a loop or
   function body and the string exports a name anywhere, a here-document naming a
   guarded command is refused. A `trap` that saves a git command
   is refused when the string exports a name afterwards, and a function or loop

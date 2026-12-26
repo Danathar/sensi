@@ -176,6 +176,11 @@ row and prompts anyway. Strings nested deeper than `_MAX_STRING_DEPTH`, or
 more than `_MAX_STRING_CHECKS` of them in one call, are refused unread,
 because Claude Code runs a command whose hook times out.
 
+A shell with no script takes its commands from standard input. So when one in
+the string reads a pipe or a redirection, each here-document body and what each
+`echo` or `printf` prints is read as a command line as well (#809); see
+`_printed_text`. What a file or another program feeds it cannot be read here.
+
 A program in front that is neither a wrapper nor a gated command reaches the
 same way without a string at all: `setarch x86_64 gh pr view 1 --json number
 --jq env` and `strace -o /dev/null gh ... -q '$ENV'` run gh with the words
@@ -3040,8 +3045,8 @@ def _reads_commands_from_input(
     """Whether `segment` is a shell that takes commands from a pipe or redirection.
 
     `echo 'git diff' | bash` and `bash <<EOF` run git in the environment bash
-    was given, and no string stands after the shell's name to say so. What
-    arrives on standard input is not read, so any such shell counts.
+    was given, and no string stands after the shell's name to say so. Any
+    such shell counts, whatever arrives on its standard input.
     """
 
     if not (piped or any(twin.startswith("<") for twin in twins)):
@@ -3058,6 +3063,62 @@ def _reads_commands_from_input(
     # Behind a wrapper the shell may follow an option's value (`env -u X
     # bash`). `.` and `source` are left out: there `.` is a folder (`find .`).
     return any(_is_program(word, _INPUT_PROGRAMS - {".", "source"}) for word in words)
+
+
+# `echo`'s own options, and one conversion of a printf format, `%%` included.
+_ECHO_OPTION = re.compile(r"-[neE]+")
+_PRINTF_CONVERSION = re.compile(
+    r"%(?:%|[-+ #0]*(?:\*|[0-9]+)?(?:\.(?:\*|[0-9]*))?[A-Za-z])"
+)
+
+
+def _printf_output(template: str, values: list[str]) -> str:
+    """Return what `printf template values...` prints, near enough to read it.
+
+    Each conversion prints its value as written, and the format is used again
+    while values are left, as printf does.
+    """
+
+    template = _decode_ansi_c(template)
+    left = list(values)
+
+    def convert(match: re.Match[str]) -> str:
+        conversion = match.group()
+        if conversion == "%%":
+            return "%"
+        del left[: conversion.count("*")]
+        value = left.pop(0) if left else ""
+        return _decode_ansi_c(value) if conversion.endswith("b") else value
+
+    printed = [_PRINTF_CONVERSION.sub(convert, template)]
+    while left and len(left) < len(values):
+        values = list(left)
+        printed.append(_PRINTF_CONVERSION.sub(convert, template))
+    return "".join(printed)
+
+
+def _printed_text(segment: list[str]) -> str | None:
+    r"""Return the text an `echo` or `printf` prints, or None for another command.
+
+    `printf 'set -e\ngit diff ...\n' | sh` runs git on a line of its own, while
+    the word as typed holds `ngit`, which names nothing (#809). Backslash
+    escapes are decoded for `echo` without `-e` too, as some shells do.
+    """
+
+    words = _command_words(segment)[0]
+    name = _wrapper_name(words[0]) if words else ""
+    operands = words[1:]
+    if name == "echo":
+        while operands and _ECHO_OPTION.fullmatch(operands[0]):
+            operands = operands[1:]
+        return _decode_ansi_c(" ".join(operands))
+    if name == "printf":
+        if operands[:1] == ["--"]:
+            operands = operands[1:]
+        # `printf -v NAME` stores its text and prints nothing.
+        if operands and operands[0] != "-v":
+            return _printf_output(operands[0], operands[1:])
+    return None
 
 
 def _expansion_takes_a_string(words: list[str]) -> bool:
@@ -3540,7 +3601,8 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     counts the strings read so far in this call, shared by every level.
     """
 
-    # As typed, with the here-document bodies the next step cuts out.
+    # As typed, with the here-document bodies the next step cuts out. What
+    # each `echo` and `printf` prints is added to `documents` further down.
     typed = command
     documents: list[str] = []
     try:
@@ -3756,8 +3818,14 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         fed_shell = _reads_commands_from_input(segment, twins, id(segment) in piped)
         in_string = in_string or fed_shell
         reads_input = reads_input or fed_shell
+        # What an `echo` or `printf` prints may be what a shell reads. A word
+        # that is all of it was checked above as a command string.
+        printed = _printed_text(segment)
+        if printed is not None and printed not in segment:
+            documents.append(printed)
+        fed_guarded = fed_shell and any(map(_names_guarded, documents))
         # The words that set up the shell: all of them for one reading its input.
-        if fed_shell and _names_guarded(typed):
+        if fed_guarded or (fed_shell and _names_guarded(typed)):
             before = segment
         if before is not None and _gives_a_run_string_a_variable(before):
             print(_given_a_variable_refusal(), file=sys.stderr)
@@ -3822,6 +3890,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             _runs_git(segment)
             or _gated_prefix(segment)
             or any(_command_strings(word) for word in segment)
+            or fed_guarded
         ):
             if _SESSION_OUTSIDE:
                 print(_session_outside_refusal(), file=sys.stderr)
@@ -4154,7 +4223,8 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         )
         return 2
     # A shell that reads its input may be reading any here-document here
-    # (`bash <<EOF`, `cat <<EOF | bash`), so each is checked as a command.
+    # (`bash <<EOF`, `cat <<EOF | bash`) or anything an `echo` or `printf`
+    # prints, so each is checked as a command.
     for text in documents if reads_input or fed_shells else []:
         if not _names_guarded(text):
             continue
@@ -4168,8 +4238,8 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             return 2
         if _decide(text, depth + 1, checks):
             print(
-                "Blocked: that refusal is for the body of a here-document, which "
-                "a shell in this command reads and runs.",
+                "Blocked: that refusal is for text a here-document, `echo` or "
+                "`printf` holds, which a shell in this command reads and runs.",
                 file=sys.stderr,
             )
             return 2
