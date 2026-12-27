@@ -134,9 +134,16 @@ python3 scripts/next_version.py --write   # sets the manifest version, prints it
 git diff -- custom_components/sensi/manifest.json
 ```
 
-Commit the manifest with `git commit -s` as `chore(release): <version>`, push
-the branch, and open the pull request with the same title. It is reviewed and
-merged like any other. If `scripts/next_version.py` refuses
+Add `docs/release-notes/<version>.md` in the same pull request. It is placed
+above the generated list on the release page: say what to know before
+upgrading, and include a line starting `**Checked on a real thermostat:**`.
+That line says `not recorded` unless a person says what they checked; agents
+never claim a check. If the file already exists, update it. A missing file
+does not stop the release.
+
+Commit the manifest and the notes file with `git commit -s` as
+`chore(release): <version>`, push the branch, and open the pull request with the
+same title. It is reviewed and merged like any other. If `scripts/next_version.py` refuses
 (`Tag <version> already exists`) or changes nothing, the manifest already
 carries an unreleased version: dispatch the release instead.
 
