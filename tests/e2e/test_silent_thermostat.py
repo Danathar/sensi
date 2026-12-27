@@ -66,6 +66,9 @@ async def test_silent_thermostat_becomes_unavailable_and_recovers(
         await entry.runtime_data.async_refresh()
         assert entity_states(hass) == ("heat", "heat", "on")
 
+        await entry.runtime_data.async_refresh()
+        assert entity_states(hass) == ("heat", STATE_UNAVAILABLE, STATE_UNAVAILABLE)
+
     await sensi_backend.shutdown()
 
 
