@@ -71,10 +71,14 @@ class SensiEntity(CoordinatorEntity[SensiUpdateCoordinator]):
         That is after too many consecutive connection failures, or after the
         refresh token was rejected. Home Assistant stops polling after
         ConfigEntryAuthFailed, so the failure count never moves on that path.
+        A thermostat that sent no state for too many refreshes in a row is
+        treated the same way, even while others on the account still answer.
         """
         if not self.coordinator.last_update_success and isinstance(
             self.coordinator.last_exception, ConfigEntryAuthFailed
         ):
+            return False
+        if self._device.missed_refreshes > MAX_CONSECUTIVE_CONNECTION_FAILURES:
             return False
         return (
             self.coordinator.consecutive_connection_failures

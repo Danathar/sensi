@@ -70,6 +70,23 @@ class TestSensiEntity:
 
         assert entity.available is expected_available
 
+    @pytest.mark.parametrize(
+        ("missed_count", "expected_available"),
+        [
+            (0, True),
+            (MAX_CONSECUTIVE_CONNECTION_FAILURES, True),
+            (MAX_CONSECUTIVE_CONNECTION_FAILURES + 1, False),
+        ],
+    )
+    def test_sensi_entity_availability_depends_on_missed_refreshes(
+        self, mock_device, mock_coordinator, missed_count, expected_available
+    ):
+        """Test entity availability respects the missed refresh limit."""
+        mock_device.missed_refreshes = missed_count
+        entity = SensiEntity(mock_device, mock_coordinator.config_entry)
+
+        assert entity.available is expected_available
+
     def test_sensi_entity_unavailable_when_device_offline(
         self, mock_device, mock_coordinator
     ):
