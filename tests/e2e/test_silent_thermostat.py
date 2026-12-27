@@ -92,3 +92,27 @@ async def test_refresh_nobody_answered_counts_as_a_miss(
         assert entity_states(hass) == ("heat", STATE_UNAVAILABLE, STATE_UNAVAILABLE)
 
     await sensi_backend.shutdown()
+
+
+async def test_event_without_a_state_counts_as_a_miss(
+    hass: HomeAssistant,
+    sensi_backend: FakeSensiBackend,
+    stored_credentials: None,
+    enable_custom_integrations: None,
+) -> None:
+    """A thermostat the server lists without readings is as stale as a missing one."""
+    entry, upstairs = await set_up_two_thermostats(hass, sensi_backend)
+
+    # The first event after a connect usually has this shape: registration and
+    # capabilities, no state. It says nothing about the current readings.
+    sensi_backend.devices[SILENT_ID] = {
+        key: value for key, value in upstairs.items() if key != "state"
+    }
+    with patch(STATE_TIMEOUT, 0.2):
+        await entry.runtime_data.async_refresh()
+        assert entity_states(hass) == ("heat", "heat", "on")
+
+        await entry.runtime_data.async_refresh()
+        assert entity_states(hass) == ("heat", STATE_UNAVAILABLE, STATE_UNAVAILABLE)
+
+    await sensi_backend.shutdown()
