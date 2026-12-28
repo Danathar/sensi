@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[1]
 _ROUTINE = {"minor", "patch", "digest"}
 
@@ -55,6 +57,57 @@ def test_routine_updates_arrive_weekly_in_one_pull_request() -> None:
 def test_major_updates_wait_for_a_person() -> None:
     """The hive merges a Renovate pull request only with `hive-review`."""
     assert _rule({"major"})["labels"] == []
+
+
+def _effective(update_type: str) -> dict:
+    """Return the settings Renovate ends up with for one action update.
+
+    Every matching rule applies in order. A later value replaces an earlier
+    one, except `addLabels`, which adds up.
+    """
+    update = {
+        "matchManagers": "github-actions",
+        "matchUpdateTypes": update_type,
+        "matchDepTypes": "action",
+    }
+    settings = {k: v for k, v in config().items() if k != "packageRules"}
+    added = list(settings.get("addLabels", []))
+    for rule in config()["packageRules"]:
+        matchers = {key for key in rule if key.startswith("match")}
+        assert matchers <= set(update), f"teach this helper {matchers - set(update)}"
+        if all(update[key] in rule[key] for key in matchers):
+            settings.update(rule)
+            added += rule.get("addLabels", [])
+    settings["labels"] = [*settings.get("labels", []), *added]
+    return settings
+
+
+@pytest.mark.parametrize(
+    ("update_type", "labels"),
+    [
+        ("major", []),
+        ("minor", ["hive-review"]),
+        ("patch", ["hive-review"]),
+        ("digest", ["hive-review"]),
+    ],
+)
+def test_the_rules_together_keep_the_label_wait_and_prefix(
+    update_type: str, labels: list[str]
+) -> None:
+    """A rule can be right by itself and still be undone by another one.
+
+    A `hive-review` label from any other rule would let the hive merge a major
+    update with no person looking at it, and so would Renovate's `automerge`.
+    """
+    settings = _effective(update_type)
+
+    assert settings.get("enabled", True) is True
+    assert settings["labels"] == labels
+    assert not settings.get("automerge", False)
+    assert settings["minimumReleaseAge"] == "3 days"
+    assert settings["semanticCommitType"] == "ci"
+    # Without an explicit null, Renovate writes `ci(deps):`.
+    assert settings["semanticCommitScope"] is None
 
 
 def test_the_commit_prefix_is_ci() -> None:
