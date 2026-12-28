@@ -3501,7 +3501,8 @@ def _calls_with_a_variable(
     lasts: `f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f` runs prog, and
     so does `GIT_EXTERNAL_DIFF=prog eval 'true; f'`. A body that starts a
     shell counts too, as what that shell reads may be git, and so does a body
-    that calls such a function.
+    with a command that runs what it reads (`source /dev/stdin`, `su`), or
+    one that calls such a function.
     """
 
     called: list[str] = []
@@ -3510,9 +3511,13 @@ def _calls_with_a_variable(
         if assigned:
             called.extend(_called_functions(words, functions))
     return _runs_guarded(called, functions) or any(
-        _is_program(word, _SHELLS)
+        any(_is_program(word, _SHELLS) for word in body)
+        # `.` and `source` are read in command position only: `find .`
+        or any(
+            _reads_commands_from_input(segment, [], True)
+            for segment, _twins in _segments(body, body)
+        )
         for body in _reached_bodies(called, functions)
-        for word in body
     )
 
 

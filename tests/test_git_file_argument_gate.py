@@ -6794,6 +6794,13 @@ def test_a_pipe_reaches_only_the_compound_it_feeds(
         "GIT_EXTERNAL_DIFF=prog g",
         "f() { bash; }; g() { f; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog g",
         "f() { bash; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog eval f",
+        # `.`, `source` and `su` run what they read, as a shell does.
+        "f() { source /dev/stdin; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog f",
+        "f() { ls; . /dev/stdin; }; g() { f; }; echo 'git diff HEAD' | "
+        "GIT_EXTERNAL_DIFF=prog g",
+        "f() { command source /dev/stdin; }; GIT_EXTERNAL_DIFF=prog f <<'EOF'\n"
+        "git diff HEAD\nEOF",
+        "f() { su; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog f",
         # `eval` runs a whole command line, so the call can stand anywhere.
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval -- f",
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval 'true; f'",
@@ -6825,6 +6832,7 @@ def test_a_variable_given_to_a_call_or_set_by_a_trap_reaches_git(command: str) -
         "f() { ls; }; g() { git log -1; }; FOO=1 f; g",
         "f() { git log -1; }; FOO=1 ls f; f",
         "f() { git log -1; }; FOO=1; f",
+        "f() { find .; }; FOO=1 f; git log -1",
         "f() { ls; }; g() { git log -1; }; FOO=1 eval 'true; f'; g",
         "f() { ls; }; f() { pwd; }; FOO=1 f; git log -1",
         # A function that calls itself is read once.
@@ -6854,7 +6862,7 @@ def test_a_call_or_trap_that_gives_git_nothing_is_allowed(command: str) -> None:
 def test_a_trap_action_that_cannot_be_read_is_refused() -> None:
     """An unbalanced quote inside the action stops the check, so it is refused."""
 
-    completed = _run(_payload("trap \"echo '\" DEBUG; git log -1"))
+    completed = _run(_payload('trap "echo \'" DEBUG; git log -1'))
     assert completed.returncode == 2
     assert "Blocked" in completed.stderr
 
