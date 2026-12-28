@@ -379,6 +379,10 @@ class SensiDevice:
         self.name = to_dict(registration).get("name", "")
         self.state = State(state)
 
+        # Refreshes in a row that connected but brought no state for this
+        # thermostat. See SensiClient.async_update_devices.
+        self.missed_refreshes = 0
+
         # `identifier` is the `icd_id`; see SensiDevice.create. It addresses
         # the thermostat, so it is redacted on the way to the log.
         redacted = redact_identifier(self.identifier)
@@ -410,6 +414,7 @@ class SensiDevice:
         source = data.get("state")
         if source:
             self.state = State(source)
+            self.missed_refreshes = 0
             LOGGER.debug(
                 f"{redact_identifier(self.identifier)} State updated to {self.state}"
             )

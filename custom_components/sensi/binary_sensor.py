@@ -63,5 +63,7 @@ class OnlineBinarySensorEntity(SensiDescriptionEntity, BinarySensorEntity):
     def available(self) -> bool:
         """Return if the data is available."""
 
-        # The super class checks device online status so we check update failures on the coordinator
+        # The super class also requires the device to be online, which this sensor
+        # reports. Only require the state to be current: no rejected token, and
+        # neither the connection nor this thermostat silent for too long.
         return self._updates_ok

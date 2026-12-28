@@ -452,7 +452,7 @@ class SensiClient:
         # connect() returned missed them and waited out the whole
         # PREPARE_DEVICES_TIMEOUT. They are created after the disconnect,
         # not before it: the refresh waits for what the new connection reports.
-        state_futures: list[asyncio.Future] = []
+        state_futures: dict[asyncio.Future, SensiDevice] = {}
         try:
             async with self._reconnect_lock:
                 # A setter whose event is on the wire loses its ack on
@@ -470,10 +470,10 @@ class SensiClient:
                 while self._setter_acks_in_flight:
                     await self._no_setter_ack_in_flight.wait()
                 await self._async_disconnect()
-                state_futures = [
-                    await self._create_event_future("state", icd_id)
-                    for icd_id in self._devices
-                ]
+                state_futures = {
+                    await self._create_event_future("state", icd_id): device
+                    for icd_id, device in self._devices.items()
+                }
                 await self._connect()
 
             if not state_futures:
@@ -487,10 +487,15 @@ class SensiClient:
             # MAX_CONSECUTIVE_CONNECTION_FAILURES path was never reached.
             #
             # Some devices answering is still a refresh: one thermostat that
-            # is offline must not make the rest of the account unavailable.
+            # is offline must not make the rest of the account unavailable. The
+            # silent one is counted, so that its own entities do not keep
+            # showing its last values as current. A refresh nobody answered
+            # counts too: it is a miss for each of them.
             done, pending = await asyncio.wait(
                 state_futures, timeout=PREPARE_DEVICES_TIMEOUT
             )
+            for future in pending:
+                state_futures[future].missed_refreshes += 1
             if not done:
                 raise SensiConnectionError(
                     f"No state event within {PREPARE_DEVICES_TIMEOUT} seconds of reconnecting"
