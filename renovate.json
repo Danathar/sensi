@@ -1,0 +1,63 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "schedule:weekly"
+  ],
+  "forkProcessing": "enabled",
+  "enabledManagers": [
+    "github-actions"
+  ],
+  "semanticCommits": "enabled",
+  "packageRules": [
+    {
+      "description": "One pull request for all routine action updates. A three-day wait gives a compromised release time to be found and pulled. The hive-review label lets the hive merge the pull request after its checks and review.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "GitHub Actions",
+      "minimumReleaseAge": "3 days",
+      "labels": [
+        "hive-review"
+      ]
+    },
+    {
+      "description": "Major updates get no hive-review label, so a person decides on them.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "minimumReleaseAge": "3 days",
+      "labels": []
+    },
+    {
+      "description": "Renovate writes commits as ci:, the prefix this repository uses for workflow changes.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "semanticCommitType": "ci",
+      "semanticCommitScope": null
+    },
+    {
+      "description": "Only actions are updated. Container images, service images, runner versions and tool versions named in a workflow stay as they are.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "container",
+        "docker",
+        "service",
+        "github-runner",
+        "uses-with"
+      ],
+      "enabled": false
+    }
+  ]
+}

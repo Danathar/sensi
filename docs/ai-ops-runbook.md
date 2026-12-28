@@ -77,22 +77,26 @@ A leg stopped for running too long ends cancelled, and is reported the same
 way: neither issue closes on anything but a pass. The latest leg's issue shows
 `cancelled`, `skipped` or `not run` when that leg did not finish its tests.
 
-## No Dependabot pull request appears
+## No Renovate pull request appears
 
-**Signal:** no pull request from `app/dependabot` has ever been opened, although
-[`.github/dependabot.yml`](../.github/dependabot.yml) asks for a weekly grouped
-update of the pinned GitHub Actions.
+**Signal:** no pull request from `app/renovate` in the last month, although
+[`renovate.json`](../renovate.json) asks for a weekly grouped update of the
+pinned GitHub Actions.
 
-This repository is a fork, and GitHub does not run Dependabot version updates
-on a fork until they are enabled in the fork itself. Committing the config file
-is not enough. A repository admin turns it on in the web UI (the API does not
-expose it): Insights, Dependency graph, Dependabot. That page also shows the log
-of the last run, which says why a run opened nothing.
+First look for the issue titled `Dependency Dashboard`. Renovate keeps it up to
+date, and it lists the updates that are waiting and any problem with the
+configuration.
 
-Until the switch is on, bump the pinned actions by hand. Read a bump like any
-other workflow change ([review-rubric.md](review-rubric.md)) and watch the
-`actions/labeler` bump against `.github/labeler.yml`, because major versions of
-that action can change its config format.
+If that issue does not exist, Renovate has never run here. This repository is a
+fork, so `renovate.json` has to say `"forkProcessing": "enabled"`, and the
+Renovate GitHub App needs access to the repository. Only the owner can grant
+that, in the App's settings on GitHub.
+
+Routine updates carry the `hive-review` label, and the hive merges them after
+checks and review. A major update has no label and waits for a person. Read a
+bump like any other workflow change ([review-rubric.md](review-rubric.md)) and
+watch the `actions/labeler` bump against `.github/labeler.yml`, because major
+versions of that action can change its config format.
 
 ## A release is refused
 
