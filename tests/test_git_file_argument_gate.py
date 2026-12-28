@@ -5576,7 +5576,7 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "an unset of a settings env name before git",
-        "if stripped and (_runs_git(segment) or in_string):",
+        "if stripped and (_runs_git(segment) or in_string or runners):",
         "if False:",
         "unset GIT_CONFIG_COUNT; git log -p",
     ),
