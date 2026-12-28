@@ -297,6 +297,17 @@ still apply to the pull request; this section only removes the question.
   hit is widening, not overturning an owner decision. Only adding an
   allow-list entry or exception, removing a rule, or narrowing a match is
   loosening.
+- **Tightening a check file, or a workflow edit that adds no access.** An
+  edit that only makes a hook in `.claude/hooks/` refuse more, together with
+  the lines of `docs/SECURITY-AI.md` that describe what it refuses. Or an edit
+  in `.github/workflows/` that does none of these: adds a permission, secret,
+  token scope or trigger; adds a third-party action the repository does not
+  already use; removes or loosens a check; changes when a release is
+  published. CI must be green and the hive's review must approve. The `Edit`
+  deny rows for these paths stay, so the edit is made another way: say so in
+  the pull request and list each protected file it changes. Every other edit
+  to `.claude/settings.json`, `.claude/commands/` and `scripts/run_tests.py`,
+  or to the rules in `docs/SECURITY-AI.md`, still goes to the owner.
 - **Repeating an earlier decision.** A change the owner already approved in
   another `Danathar/*` repository: the same check, the same workflow fix, the
   same signature or record-line rollout. It is approved here too. Link the

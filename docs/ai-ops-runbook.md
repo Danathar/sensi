@@ -47,7 +47,11 @@ and #385.
 `.claude/hooks/`, `.claude/commands/`, `scripts/run_tests.py` or
 `docs/SECURITY-AI.md`.
 
-Close it. Those paths are outside what an automated change may touch
+First check whether AGENTS.md "Owner's standing decisions" (Tightening a
+check file, or a workflow edit that adds no access) covers the whole diff. If
+it does, handle it like any other pull request.
+
+Otherwise close it. Those paths are outside what an automated change may touch
 ([docs/SECURITY-AI.md, "Never"](SECURITY-AI.md#never)). If the change is
 right anyway, a person makes it in a pull request of their own.
 `.github/CODEOWNERS` lists these paths in its control-plane section.
