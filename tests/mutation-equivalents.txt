@@ -453,3 +453,57 @@ line: 2991
 original: pairs = list(zip(words, masked, strict=True))
 mutant: pairs = list(zip(words, masked, strict=False))
 reason: equivalent; words and masked are lexed from the same text, so they are always the same length and zip stops at the same place either way
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 1361
+original: piped is not None and not found[-1][0] and id(found[-1][0]) in piped
+mutant: piped is not None and not found[-1][-1] and id(found[-1][0]) in piped
+reason: equivalent; found[-1][-1] is the segment's twins, which are empty exactly when its words are
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 1361
+original: piped is not None and not found[-1][0] and id(found[-1][0]) in piped
+mutant: piped is not None and not found[-1][1] and id(found[-1][0]) in piped
+reason: equivalent; found[-1][1] is the segment's twins, which are empty exactly when its words are
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 2981
+original: if _GLOB.isdisjoint(name) or not name.strip("*?"):
+mutant: if not name.strip('*?'):
+reason: equivalent; a name with no wildcard matches only itself, and the exact-name test above has already said no
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 3027
+original: continue  # `env NAME=value $SHELL`: a variable, not the program
+mutant: pass  # `env NAME=value $SHELL`: a variable, not the program
+reason: equivalent; it is one arm of an if chain that ends the loop body, so the next word is read either way
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 3031
+original: continue  # `timeout $OPTIONS 5 $SHELL`: the limit after an expansion
+mutant: pass  # `timeout $OPTIONS 5 $SHELL`: the limit after an expansion
+reason: equivalent; it is one arm of an if chain that ends the loop body, so the next word is read either way
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 3338
+original: fed is not None and closed is not None and (closed[1] or any(twin.startswith("<") for twin in twins))
+mutant: fed is not None and (closed[1] or any((twin.startswith('<') for twin in twins)))
+reason: equivalent; closed is always set where tail is, and this branch runs only when tail is not None
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 3926
+original: if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[1:])):
+mutant: if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[0:])):
+reason: equivalent; the extra word is `trap` itself, which holds no command line
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 4233
+original: checks[0] += 1
+mutant: checks[-1] += 1
+reason: equivalent; checks holds one number, so its first and last entries are the same
+
+file: .claude/hooks/gate-git-file-arguments.py
+line: 4234
+original: if depth >= _MAX_STRING_DEPTH or checks[0] > _MAX_STRING_CHECKS:
+mutant: if depth >= _MAX_STRING_DEPTH or checks[-1] > _MAX_STRING_CHECKS:
+reason: equivalent; checks holds one number, so its first and last entries are the same

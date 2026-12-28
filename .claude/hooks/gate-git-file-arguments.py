@@ -3024,7 +3024,7 @@ def _wrapped_expansion(words: list[str], wrapper: str) -> bool:
             if takes_value is not None and takes_value.fullmatch(word):
                 del rest[:1]
         elif _ASSIGNMENT.match(word):
-            continue
+            continue  # `env NAME=value $SHELL`: a variable, not the program
         elif limit:
             limit = False
         elif _WRAPPER_NUMBER.fullmatch(word):
@@ -3091,9 +3091,11 @@ def _printf_output(template: str, values: list[str]) -> str:
         return _decode_ansi_c(value) if conversion.endswith("b") else value
 
     printed = [_PRINTF_CONVERSION.sub(convert, template)]
-    while left and len(left) < len(values):
-        values = list(left)
-        printed.append(_PRINTF_CONVERSION.sub(convert, template))
+    used = len(values) - len(left)
+    if used:
+        # Every pass uses the same number of values, so the passes are counted.
+        for _start in range(used, len(values), used):
+            printed.append(_PRINTF_CONVERSION.sub(convert, template))
     return "".join(printed)
 
 

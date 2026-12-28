@@ -6597,3 +6597,245 @@ def test_an_eval_string_with_an_unbalanced_quote_is_refused() -> None:
     completed = _run(_payload("eval 'echo \"x'; git log -1"))
     assert completed.returncode == 2
     assert "Blocked" in completed.stderr
+
+
+def _lexed(gate, command: str) -> tuple[list[str], list[str]]:
+    """Return the words of a command and their quote-masked twins."""
+
+    return gate._lex(command), gate._lex(gate._mask_quotes(command))
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("echo x | bash", ["bash"]),
+        ("echo x | (bash)", ["bash"]),
+        ("(bash)", []),
+        ("true; bash", []),
+        ("true || bash", []),
+    ],
+)
+def test_an_empty_segment_passes_a_pipe_on(command: str, expected: list[str]) -> None:
+    """`| (bash)` feeds bash, and a subshell no pipe feeds is not fed."""
+
+    gate = _load_gate()
+    piped: set[int] = set()
+    segments = gate._segments(*_lexed(gate, command), piped)
+    fed = [" ".join(segment) for segment, _twins in segments if id(segment) in piped]
+    assert fed == expected
+
+
+def test_segments_are_split_without_asking_for_pipes() -> None:
+    """A caller that does not pass `piped` still gets every segment."""
+
+    gate = _load_gate()
+    segments = gate._segments(*_lexed(gate, "(ls | bash)"))
+    assert [segment for segment, _twins in segments] == [["ls"], ["bash"]]
+
+
+def test_helpers_read_without_their_optional_arguments() -> None:
+    """A here-document in an `eval` has no list to go to and must not crash."""
+
+    gate = _load_gate()
+    assert "secret" not in gate._strip_comments("cat <<'A'\nsecret\nA\n")
+    assert gate._clears_settings_env(["env", "-i", "ls"]) is None
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        ("bash", True),
+        ("/bin/b?sh", True),
+        ("gr?p", False),
+        ("*", False),
+        ("{1..99}", False),
+    ],
+)
+def test_a_word_is_a_shell_only_when_it_can_name_one(word: str, expected: bool) -> None:
+    """A bare wildcard, another program or an over-long brace group is not one."""
+
+    gate = _load_gate()
+    assert gate._is_program(word, gate._SHELLS) is expected
+
+
+@pytest.mark.parametrize(
+    ("segment", "expected"),
+    [
+        (["$"], True),
+        (["$", "-s"], True),
+        (["`command", "-v", "bash`"], True),
+        (["timeout", "5", "$SHELL"], True),
+        (["nice", "-n", "5", "$SHELL"], True),
+        (["timeout", "5"], False),
+        # Without a wrapper only the command word is asked.
+        (["7", "$SHELL"], False),
+    ],
+)
+def test_a_program_named_by_an_expansion_is_found(
+    segment: list[str], expected: bool
+) -> None:
+    """Behind a wrapper the options and numbers before it are stepped over."""
+
+    assert _load_gate()._expanded_program(segment) is expected
+
+
+@pytest.mark.parametrize(
+    ("segment", "expected"),
+    [
+        # The options read are those of the last wrapper.
+        (["nohup", "env", "-u", "FOO", "$SHELL"], True),
+        (["env", "-i"], False),
+        # `source` behind a wrapper is an argument, not the builtin.
+        (["xargs", "grep", "source"], False),
+    ],
+)
+def test_a_wrapped_shell_reading_a_pipe_is_found(
+    segment: list[str], expected: bool
+) -> None:
+    """The word after the wrapper's own options decides."""
+
+    gate = _load_gate()
+    assert gate._reads_commands_from_input(segment, segment, True) is expected
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        (["env", "-u", "FOO", "$SHELL", "-c"], True),
+        (["`command", "-v", "bash`", "-c"], True),
+        (["$SHELL", "script", "-c"], True),
+        (["$SHELL", "-l"], False),
+        (["tar", "-c"], False),
+    ],
+)
+def test_an_expansion_before_a_c_option_takes_a_string(
+    words: list[str], expected: bool
+) -> None:
+    """Only a `-c` after the expansion counts."""
+
+    assert _load_gate()._expansion_takes_a_string(words) is expected
+
+
+def test_the_string_may_be_glued_to_the_c_option() -> None:
+    """`$SHELL -c'git diff'` runs it; a `-c` after the string does not."""
+
+    gate = _load_gate()
+    glued = ["setsid", "$SHELL", "-cgit diff HEAD"]
+    assert gate._before_a_run_string(glued) == ["setsid", "$SHELL"]
+    assert gate._before_a_run_string(["grep", "$X", "git diff", "-c"]) is None
+
+
+def test_a_shell_named_in_backticks_can_be_told_to_export() -> None:
+    """`-a` counts for a shell a backtick names, as it does for `$SHELL`."""
+
+    before = ["`echo", "sh`", "-a", "-c"]
+    assert _load_gate()._gives_a_run_string_a_variable(before) is True
+
+
+def test_nested_evals_are_read_to_the_depth_limit() -> None:
+    """The deepest `eval` allowed is read, and one more is refused."""
+
+    gate = _load_gate()
+    words = ["eval"] * gate._MAX_STRING_DEPTH + ["true"]
+    segments, _words = gate._eval_segments([(words, words)])
+    assert segments[-1][0] == ["true"]
+    words = ["eval", *words]
+    with pytest.raises(gate._Unreadable):
+        gate._eval_segments([(words, words)])
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("echo x | { bash; }", ["bash"]),
+        # An empty command after the pipe, as a newline there leaves.
+        ("echo x | ; { bash; }", ["bash"]),
+        ("f() { bash; }; echo x | f arg", ["bash"]),
+        ("f() { bash; }; f <x", ["bash"]),
+        ("f() { bash; }; f", []),
+        ("f() { bash; }; eval f", []),
+        ("true; { bash; }", []),
+        ("true || { bash; }", []),
+        ("echo x | cat; { bash; }", []),
+        ("{ true; }; { bash; }", []),
+        ("{ { bash; }; }", []),
+        ("( { bash; } )", []),
+    ],
+)
+def test_a_pipe_reaches_only_the_compound_it_feeds(
+    command: str, expected: list[str]
+) -> None:
+    """A shell in a group or function is fed by its own pipe and no other."""
+
+    gate = _load_gate()
+    _late, shells, _looped = gate._late_or_fed(*_lexed(gate, command))
+    assert [" ".join(segment) for segment, _twins in shells] == expected
+
+
+def test_only_loops_and_functions_can_run_again() -> None:
+    """A plain group runs once, and any one loop with a fed shell counts."""
+
+    gate = _load_gate()
+    assert gate._late_or_fed(*_lexed(gate, "{ git status; }"))[0] is False
+    loops = "for i in 1; do bash <x; done; for i in 1; do true; done"
+    assert gate._late_or_fed(*_lexed(gate, loops))[2] is True
+
+
+@pytest.mark.parametrize(
+    ("segment", "expected"),
+    [
+        (["echo"], ""),
+        (["echo", "-e", "a\\tb"], "a\tb"),
+        (["echo", "-n", "-e", "x", "-e"], "x -e"),
+        (["echo", "-x", "y"], "-x y"),
+        (["printf", "%s!", "a"], "a!"),
+        (["printf", "--", "%s", "a", "b"], "ab"),
+        (["printf", "-v", "line", "x"], None),
+        (["printf"], None),
+        (["ls", "x"], None),
+        (["$"], None),
+    ],
+)
+def test_the_text_a_command_prints_is_read(
+    segment: list[str], expected: str | None
+) -> None:
+    """Only `echo` and `printf` print text the hook can know."""
+
+    assert _load_gate()._printed_text(segment) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # As many here-documents as are read, and no more than one count each.
+        "echo x | bash; " + "cat <<'A'\ngit status\nA\n" * 16,
+        # A printed string already checked as typed is not counted again.
+        "; ".join(["echo 'git status' | bash"] * 9),
+        # The variable is given to a command that reads no here-document.
+        "cat <<'EOF'\ngit status\nEOF\nFOO=1 ls",
+    ],
+)
+def test_text_within_the_budget_or_beside_a_variable_is_allowed(command: str) -> None:
+    """The limits and the variable rule stop where they are meant to."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+@pytest.mark.parametrize(
+    ("body", "levels_left", "expected"),
+    [
+        ("git status", 0, 2),
+        ("git status", 1, 0),
+        ("bash -c 'git status'", 1, 2),
+        ("bash -c 'git status'", 2, 0),
+    ],
+)
+def test_a_here_document_counts_as_one_level(
+    body: str, levels_left: int, expected: int
+) -> None:
+    """A body is read one level deeper than the command that holds it."""
+
+    gate = _load_gate()
+    depth = gate._MAX_STRING_DEPTH - levels_left
+    assert gate._decide(f"bash <<'EOF'\n{body}\nEOF", depth, [0]) == expected
