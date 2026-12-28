@@ -11,10 +11,11 @@ because a mutable tag is invisible in review - `actions/checkout@v4` looks
 exactly as deliberate as the forty hex characters that replaced it.
 
 The version comment is checked too. Without it the pins are unreadable and,
-more to the point, Dependabot has nothing to rewrite: it reads the comment to
+more to the point, Renovate has nothing to rewrite: it reads the comment to
 know which release a SHA stands for.
 """
 
+import json
 from pathlib import Path
 import re
 
@@ -24,7 +25,7 @@ import yaml
 from tests._workflows import workflow_paths
 
 _ROOT = Path(__file__).resolve().parents[1]
-_DEPENDABOT = _ROOT / ".github" / "dependabot.yml"
+_RENOVATE = _ROOT / "renovate.json"
 
 # `uses: owner/repo@ref  # comment`, tolerating `- uses:` and any indentation.
 _USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<ref>\S+)(?:\s+#\s*(?P<comment>.*?))?\s*$")
@@ -93,12 +94,12 @@ def test_every_pin_says_which_release_it_is(
 ) -> None:
     """Forty hex characters say nothing on their own.
 
-    The comment is also what Dependabot rewrites, so a pin without one stops
+    The comment is also what Renovate rewrites, so a pin without one stops
     being updated rather than merely being hard to read.
     """
     assert comment, (
         f"{workflow}:{line}: {ref} has no trailing version comment; add "
-        "`# vX.Y.Z` so the pin is readable and Dependabot can move it"
+        "`# vX.Y.Z` so the pin is readable and Renovate can move it"
     )
 
 
@@ -107,41 +108,17 @@ def test_every_pin_says_which_release_it_is(
 # --------------------------------------------------------------------------
 
 
-def test_dependabot_is_configured_to_update_the_actions() -> None:
+def test_renovate_is_configured_to_update_the_actions() -> None:
     """Pinning without update automation trades one problem for another.
 
     "Pinned" becomes "stuck on whatever was current the day it was pinned",
     including through a security fix, and nothing in the repository would say
     so.
     """
-    assert _DEPENDABOT.exists(), ".github/dependabot.yml is missing"
-    config = yaml.safe_load(_DEPENDABOT.read_text(encoding="utf-8"))
-
-    ecosystems = {entry.get("package-ecosystem") for entry in config.get("updates", [])}
-    assert "github-actions" in ecosystems, (
-        "Dependabot does not watch github-actions, so the SHAs above will not move"
+    config = json.loads(_RENOVATE.read_text(encoding="utf-8"))
+    assert "github-actions" in config["enabledManagers"], (
+        "Renovate does not watch github-actions, so the SHAs above will not move"
     )
-
-
-def test_dependabot_watches_the_directory_the_workflows_are_in() -> None:
-    """`/` is the repository root; Dependabot finds .github/workflows from there.
-
-    Pointing it at `/.github/workflows` instead is the common mistake, and it
-    silently matches nothing.
-    """
-    config = yaml.safe_load(_DEPENDABOT.read_text(encoding="utf-8"))
-    actions = [
-        entry
-        for entry in config["updates"]
-        if entry.get("package-ecosystem") == "github-actions"
-    ]
-
-    assert actions
-    for entry in actions:
-        assert entry.get("directory") == "/", (
-            f"directory is {entry.get('directory')!r}; github-actions updates are "
-            "configured from the repository root"
-        )
 
 
 def test_every_workflow_still_parses_as_yaml() -> None:

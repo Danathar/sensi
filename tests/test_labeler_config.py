@@ -70,7 +70,7 @@ _OTHER_MATCHERS = frozenset({"base-branch", "head-branch"})
 # list is asserted exactly, so the seventeenth file fails this suite rather
 # than joining it quietly.
 #
-# The five `.github/` entries and `.coveragerc` are CI configuration, which is
+# The four `.github/` entries, `renovate.json` and `.coveragerc` are CI configuration, which is
 # what the `ci:` rule exists to mark; `custom_components/__init__.py` ships
 # inside the package `integration:` describes. Those are the ones to revisit
 # first if this list is ever worked through.
@@ -83,7 +83,6 @@ _UNLABELLED = {
     ".gitattributes": "git behaviour, not a build input",
     ".github/CODEOWNERS": "review routing - CI configuration the `ci:` rule misses",
     ".github/auto-qa-tuning.json": "QA tuning - CI configuration the `ci:` rule misses",
-    ".github/dependabot.yml": "pin updates - CI configuration the `ci:` rule misses",
     ".github/rulesets/master.json": (
         "branch protection - CI configuration the `ci:` rule misses"
     ),
@@ -95,6 +94,7 @@ _UNLABELLED = {
         "namespace stub shipped in the package `integration:` describes"
     ),
     "hacs.json": "HACS metadata; `dependencies:` covers the component manifest only",
+    "renovate.json": "pin updates - CI configuration the `ci:` rule misses",
 }
 
 
