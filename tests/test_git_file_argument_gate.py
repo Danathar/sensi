@@ -6968,6 +6968,55 @@ def test_a_trap_action_that_cannot_be_read_is_refused() -> None:
     assert "Blocked" in completed.stderr
 
 
+def test_an_unreadable_trap_in_a_case_arm_is_refused() -> None:
+    """The arm's `(x)` hides the trap from the scan that finds functions.
+
+    That scan refuses other unreadable traps first, so this one is left to the
+    check that asks what a trap changes.
+    """
+
+    completed = _run(_payload("case x in (x) trap '\"' DEBUG;; esac; git log -1"))
+    assert completed.returncode == 2, completed.stderr
+    assert "No closing quotation" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{a..z}{a..z}t status",
+        "{1..40}{g,x}{i,x}t status",
+    ],
+)
+def test_a_name_built_by_a_range_too_long_to_list_is_refused(command: str) -> None:
+    """Past the cap a range is read as every character it can put in a word."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "is a brace group the shell expands" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Past the cap, and no letter of a guarded name in it.
+        "echo {1..40}; git status",
+        # A letter and a number make no sequence, so bash keeps it as typed.
+        "echo {a..1}; git status",
+    ],
+)
+def test_a_range_that_builds_no_name_is_allowed(command: str) -> None:
+    """A range beside a git command is not read as naming one."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+def test_a_control_character_escape_is_decoded() -> None:
+    r"""`$'\cX'` is the control character of X, as bash decodes it."""
+
+    assert _load_gate()._decode_ansi_c(r"a\cib\c[") == "a\tb\x1b"
+
+
 def test_a_file_written_by_a_replaced_function_is_refused() -> None:
     """A redirection reaches the body the call ran, not only the last one."""
 
