@@ -6801,6 +6801,9 @@ def test_a_pipe_reaches_only_the_compound_it_feeds(
         "f() { command source /dev/stdin; }; GIT_EXTERNAL_DIFF=prog f <<'EOF'\n"
         "git diff HEAD\nEOF",
         "f() { su; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog f",
+        # A shell named after the command word counts, with nothing feeding it.
+        "f() { find . -name x.sh -exec sh x.sh \\; ; }; g() { git log -1; }; "
+        "FOO=1 f; g",
         # `eval` runs a whole command line, so the call can stand anywhere.
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval -- f",
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval 'true; f'",
@@ -6870,6 +6873,14 @@ def test_a_call_or_trap_that_gives_git_nothing_is_allowed(command: str) -> None:
 
     completed = _run(_payload(command))
     assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+def test_eval_behind_a_word_that_is_the_command_name_is_not_read() -> None:
+    """After an assignment `then` is a program name, so no `eval` runs here."""
+
+    gate = _load_gate()
+    segment = ["FOO=1", "then", "eval", "bash"]
+    assert not gate._reads_commands_from_input(segment, segment, True)
 
 
 def test_a_trap_action_that_cannot_be_read_is_refused() -> None:
