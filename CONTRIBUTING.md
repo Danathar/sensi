@@ -169,10 +169,18 @@ That makes a release two steps:
    next version in the manifest and prints it. The pull request comes from
    `release/<version>`, is titled `chore(release): <version>`, and is reviewed
    and merged like any other.
+   The version-bump pull request also adds
+   `docs/release-notes/<version>.md`, the hand-written notes that go above the
+   generated list: what to know before upgrading, and a line starting
+   `**Checked on a real thermostat:**`. That line says `not recorded` unless a
+   person says what they checked. **prepare** does not write the file, so add
+   it to the `release/<version>` branch yourself; re-running **prepare**
+   replaces the branch, so add it again after that. A version without a file is
+   published with the generated list alone.
 2. **Release it.** Once that pull request is merged, run the workflow again
    without **prepare**, or wait for the monthly run. It reads the version off
-   the merged manifest, tags that commit, and publishes with notes generated
-   from the merged pull requests.
+   the merged manifest, tags that commit, and publishes with the version's
+   notes file above the list generated from the merged pull requests.
 
 Passing an explicit **version** to a release run is a confirmation, not an
 instruction: it has to be the number the manifest already carries, and the run

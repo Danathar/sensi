@@ -491,6 +491,9 @@ jobs:
           tag_name: ${{ steps.version.outputs.version }}
           name: ${{ steps.version.outputs.version }}
           generate_release_notes: true
+          # Hand-written notes, placed above the generated list. A version
+          # without a file gets the generated list alone.
+          body_path: docs/release-notes/${{ steps.version.outputs.version }}.md
           draft: false
           prerelease: ${{ inputs.prerelease }}
           files: release/sensi.zip
