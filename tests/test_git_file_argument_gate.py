@@ -6875,6 +6875,83 @@ def test_a_call_or_trap_that_gives_git_nothing_is_allowed(command: str) -> None:
     assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { eval \"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { bash -c \"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "export GIT_EXTERNAL_DIFF=prog; f() { eval \"$1\"; }; f 'git diff HEAD'",
+        "export GIT_EXTERNAL_DIFF=prog; f() { bash -c \"$1\"; }; f 'git diff HEAD'",
+        "f() { eval \"$1\"; }; set -a; f 'git diff HEAD'",
+        "f() { eval \"$1\"; }; HOME=planted; f 'git diff HEAD'",
+        "f() { eval \"$1\"; }; unset GIT_CONFIG_COUNT; f 'git log -p'",
+        "f() { eval \"$1\"; }; declare -x GIT_EXTERNAL_DIFF=prog; f 'git diff HEAD'",
+        # The text need not be the first operand, or reach eval as `$1`.
+        "f() { eval \"$2\"; }; GIT_EXTERNAL_DIFF=prog f label 'git diff HEAD'",
+        "f() { eval \"$@\"; }; GIT_EXTERNAL_DIFF=prog f label 'git diff HEAD'",
+        "f() { local c=$1; eval \"$c\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        # The function called passes the text on.
+        "f() { eval $1; }; g() { f \"$1\"; }; FOO=1 g 'git diff HEAD'",
+        # Other ways a body runs its text.
+        "f() { $1; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { ${1} 2>&1; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { $@; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { timeout -v 5 $1; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { $SHELL -c \"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { script -q --command=\"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { bash <<<\"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "export GIT_EXTERNAL_DIFF=prog; f() { echo \"$1\" | bash; }; f 'git diff HEAD'",
+        # The body sets up the environment itself.
+        "f() { GIT_EXTERNAL_DIFF=prog bash -c \"$1\"; }; f 'git diff HEAD'",
+        "f() { env -i bash -c \"$1\"; }; f 'git log -p'",
+        "f() { eval \"$1\"; }; GH_HOST=planted f 'gh pr view 1'",
+    ],
+)
+def test_git_passed_to_a_function_as_text_gets_no_variable(command: str) -> None:
+    """A function that runs its argument runs it in the call's environment."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { eval \"$1\"; }; f 'git diff HEAD'",
+        "f() { bash -c \"$1\"; }; f 'git diff HEAD'",
+        "f() { local c=$1; eval \"$c\"; }; f 'git diff HEAD'",
+        "f() { env -u FOO bash -c \"$1\"; }; f 'git log -1'",
+        # The export comes after the call, so it cannot reach it.
+        "f() { eval \"$1\"; }; f 'git log -1'; export FOO=1",
+        # The text that is run names nothing guarded.
+        "f() { eval \"$1\"; }; FOO=1 f 'ls -l'; git status",
+        # The text is printed, or handed to a script or a program.
+        "f() { echo \"$1\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { bash build.sh \"$1\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { grep -c \"$1\" docs; }; FOO=1 f 'git diff HEAD'",
+        "f() { \"$@\"; }; FOO=1 f grep 'git diff' docs",
+        "f() { eval 'ls -l'; echo \"$1\"; }; FOO=1 f 'git diff HEAD'",
+        # Nothing is called.
+        "f() { eval \"$1\"; }; FOO=1 grep 'git diff' docs",
+    ],
+)
+def test_text_passed_to_a_function_is_otherwise_allowed(command: str) -> None:
+    """Helpers that run or print their argument still work."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+def test_a_plain_local_still_counts_for_git_written_out() -> None:
+    """Only text passed to a function is judged without a plain `local`."""
+
+    for command in (
+        "f() { local FOO=1; git log -1; }; f",
+        "declare FOO=1; bash -c 'git log -1'",
+    ):
+        assert _run(_payload(command)).returncode == 2, command
+
+
 def test_eval_behind_a_word_that_is_the_command_name_is_not_read() -> None:
     """After an assignment `then` is a program name, so no `eval` runs here."""
 

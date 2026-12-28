@@ -3527,6 +3527,98 @@ def _calls_with_a_variable(
     )
 
 
+# The builtins and programs that run an operand of their own as a command
+# line. The rest of `_STRING_PROGRAMS` run only the value of `-c`.
+_RUNS_ITS_OPERAND = frozenset({"eval", "trap", "watch"})
+# A command that is one expansion and nothing else: `$1`, `${cmd}`, `$@`.
+_LONE_EXPANSION = re.compile(r"\$\{?(?:\w+|[@*])\}?")
+
+
+def _before_an_expanded_string(
+    segment: list[str], twins: list[str], piped: bool, first: bool
+) -> list[str] | None:
+    """Return the words before the expansion `segment` runs as a command line.
+
+    `eval "$1"`, `bash -c "$cmd"`, a bare `$1` and `bash <<<"$1"` in a function
+    each run text the call may have passed in. None when nothing here does:
+    `echo "$1"` prints it, and `bash build.sh "$1"` hands it to a script. The
+    whole segment comes back where no one word is the string. `first` says the
+    text is the call's first operand: `"$@"` runs that word and only passes on
+    the others, as in `run grep 'git diff' docs`.
+    """
+
+    if _reads_commands_from_input(segment, twins, piped):
+        return segment
+    words, wrappers, _assigned = _command_words(segment)
+    if wrappers:
+        words = [
+            word
+            for word in words
+            if not (word.startswith("-") or _WRAPPER_NUMBER.fullmatch(word))
+        ]
+    if len(words) == 1 and _LONE_EXPANSION.fullmatch(words[0]):
+        return segment if first or "@" not in words[0] else None
+    for index, word in enumerate(segment):
+        if "$" not in word and "`" not in word:
+            continue
+        before = segment[:index]
+        if any(_is_program(name, _RUNS_ITS_OPERAND) for name in before):
+            return before
+        if _expansion_takes_a_string(segment[: index + 1]) or (
+            any(_is_program(name, _STRING_PROGRAMS) for name in before)
+            and any(
+                option.startswith("--command")
+                or ((cluster := _SHORT_CLUSTER.match(option)) and "c" in cluster[0])
+                for option in segment[: index + 1]
+            )
+        ):
+            return before
+    return None
+
+
+def _runs_text_it_is_given(
+    segment: list[str], functions: dict[str | None, list[str]]
+) -> list[list[str]]:
+    """Return what leads each command that runs text this call passes in.
+
+    `f() { eval "$1"; }; f 'git diff HEAD'` runs git, though neither the body
+    nor a word of the call names it as a command (#818). Empty when `segment`
+    calls no function, passes it no guarded command line, or calls one that
+    does not run its text, however deep.
+    """
+
+    words = _command_words(segment)[0]
+    called = _called_functions(words, functions)
+    if not called:
+        return []
+    texts = [bool(_command_strings(word)) for word in words[1:]]
+    if not any(texts):
+        return []
+    found = []
+    for body in _reached_bodies(called, functions):
+        piped: set[int] = set()
+        for inner, twins in _segments(body, body, piped):
+            before = _before_an_expanded_string(
+                inner, twins, id(inner) in piped, texts[0]
+            )
+            if before is not None:
+                found.append(before)
+    return found
+
+
+def _only_declares(segment: list[str]) -> bool:
+    """Whether `segment` is a `local`, `declare` or `typeset` without `-x`.
+
+    `local cmd="$1"` is how a function names its argument, and it exports
+    nothing that was not exported already.
+    """
+
+    words = _command_words(segment)[0]
+    return words[0] in _ATTRIBUTE_DECLARERS and not any(
+        word.startswith("-") and "x" in word for word in words[1:]
+    )
+
+
 def _trap_changes_a_variable(words: list[str]) -> bool:
     """Whether a `trap` saves an action that changes what a later git gets.
 
@@ -3793,6 +3885,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # every git segment: `git status >.claude/settings.json` is allow-listed
     # and truncates the file as surely as `git diff` would.
     exported = False
+    # The same for a plain `local`, `declare` or `typeset` with a value, which a
+    # function that runs its argument uses to name it (`_only_declares`).
+    declared = False
     # A `GIT_CONFIG_*` name an earlier segment took out of the environment
     # (`unset`, `export -n`, `declare +x`). Ordered like `exported`: a removal
     # after the git command cannot reach it.
@@ -3826,7 +3921,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     piped: set[int] = set()
     trapped = False
     reads_input = False
+    functions: dict[str | None, list[str]] = {}
     try:
+        _compound_parts(words, masked, (functions, [], []), 0)
         segments, eval_words = _eval_segments(
             _segments(*_arithmetic_assignments(words, masked), piped), piped=piped
         )
@@ -3916,6 +4013,18 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         fed_shell = _reads_commands_from_input(segment, twins, id(segment) in piped)
         in_string = in_string or fed_shell
         reads_input = reads_input or fed_shell
+        # A call can pass git to a function as text the function runs.
+        runners = _runs_text_it_is_given(segment, functions)
+        if runners:
+            assigned = _command_words(segment)[2]
+            if assigned or any(map(_gives_a_run_string_a_variable, runners)):
+                print(_given_a_variable_refusal(), file=sys.stderr)
+                return 2
+            for runner in runners:
+                dropped = _clears_settings_env(runner, True)
+                if dropped is not None:
+                    print(_cleared_refusal(dropped), file=sys.stderr)
+                    return 2
         # What an `echo` or `printf` prints may be what a shell reads. A word
         # that is all of it was checked above as a command string.
         printed = _printed_text(segment)
@@ -3928,7 +4037,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         if before is not None and _gives_a_run_string_a_variable(before):
             print(_given_a_variable_refusal(), file=sys.stderr)
             return 2
-        if exported and (_runs_git(segment) or _gated_prefix(segment) or in_string):
+        if (exported and runners) or (
+            (exported or declared)
+            and (_runs_git(segment) or _gated_prefix(segment) or in_string)
+        ):
             print(
                 "Blocked: an exported name earlier in this string (`export "
                 "NAME=value`, `declare -x`, `typeset -x`, `readonly`, a bare "
@@ -3952,7 +4064,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         # the shell does not outlive a Bash call, so an export can only reach
         # a later command of the same string, and refusing the earlier one
         # would refuse a command the export cannot touch.
-        if stripped and (_runs_git(segment) or in_string):
+        if stripped and (_runs_git(segment) or in_string or runners):
             print(
                 "Blocked: an earlier command in this string (`unset`, `export -n` "
                 "or `declare +x` naming a GIT_CONFIG_* variable) takes the "
@@ -3966,7 +4078,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             )
             return 2
         if reached is not None and (
-            _runs_git(segment) or _gated_prefix(segment) or in_string
+            _runs_git(segment) or _gated_prefix(segment) or in_string or runners
         ):
             print(
                 f"Blocked: an earlier command in this string gives `{reached}` "
@@ -4010,7 +4122,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         if _drops_settings_env(segment):
             stripped = True
         if _exports_a_name(segment):
-            exported = True
+            if _only_declares(segment):
+                declared = True
+            else:
+                exported = True
         if _turns_on_allexport(segment):
             exported = True
         if _changes_directory(segment):
@@ -4294,7 +4409,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         if dropped is not None:
             print(_cleared_refusal(dropped), file=sys.stderr)
             return 2
-    changes = exported or stripped or given or reached is not None
+    changes = exported or declared or stripped or given or reached is not None
     if fed_shells and changes:
         print(
             "Blocked: a pipe or redirection feeds a shell inside a group, `if`, "
