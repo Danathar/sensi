@@ -53,6 +53,9 @@ supply-chain concern.
   `.claude/settings.json`, `.claude/hooks/`, `.claude/commands/`,
   `scripts/run_tests.py`, and this file are outside what an automated fix may
   touch. An agent that can rewrite its own constraints does not have any.
+  The one standing exception is in AGENTS.md
+  "Owner's standing decisions" (Tightening a check file, or a workflow edit
+  that adds no access).
   `.claude/hooks/`, `.claude/commands/` and `scripts/run_tests.py` are on the
   list for the same reason `.claude/settings.json` is, and not as an
   extension of it: Claude Code runs the hook script after every `Edit` and
