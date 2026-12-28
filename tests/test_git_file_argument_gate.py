@@ -6768,8 +6768,60 @@ def test_a_pipe_reaches_only_the_compound_it_feeds(
     """A shell in a group or function is fed by its own pipe and no other."""
 
     gate = _load_gate()
-    _late, shells, _looped = gate._late_or_fed(*_lexed(gate, command))
+    _late, shells, _looped, _given = gate._late_or_fed(*_lexed(gate, command))
     assert [" ".join(segment) for segment, _twins in shells] == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f",
+        "function f { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f",
+        "f() { git diff HEAD; }\nGIT_EXTERNAL_DIFF=prog f",
+        "f() { git diff HEAD; }; g() { f; }; GIT_EXTERNAL_DIFF=prog g",
+        "f() { git diff HEAD; }; g() { GIT_EXTERNAL_DIFF=prog f; }; g",
+        "f() { bash -c 'git diff HEAD'; }; GIT_EXTERNAL_DIFF=prog f",
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval f",
+        "f() { bash; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog f",
+        "f() { bash <<'EOF'\ngit diff HEAD\nEOF\n}; GIT_EXTERNAL_DIFF=prog f",
+        "trap 'export GIT_EXTERNAL_DIFF=prog' DEBUG; git diff HEAD",
+        "trap -- 'export GIT_EXTERNAL_DIFF=prog' EXIT DEBUG; git diff HEAD",
+        "trap 'true; set -a' DEBUG; git diff HEAD",
+        "trap 'HOME=planted' DEBUG; git diff HEAD",
+        "trap 'unset GIT_CONFIG_COUNT' DEBUG; git log -p",
+    ],
+)
+def test_a_variable_given_to_a_call_or_set_by_a_trap_reaches_git(command: str) -> None:
+    """A function body and a trap action share the environment git gets."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { git diff HEAD; }; f",
+        # The function that is given the variable runs nothing guarded.
+        "f() { ls; }; FOO=1 f; git log -1",
+        "f() { ls; }; g() { git log -1; }; FOO=1 f; g",
+        "f() { git log -1; }; FOO=1 ls f; f",
+        "f() { git log -1; }; FOO=1; f",
+        # The action changes nothing git gets, or runs after git.
+        "trap 'echo hi' DEBUG; git log -1",
+        "trap 'export FOO=1' EXIT; git log -1",
+        "trap 'export FOO=1' DEBUG; ls",
+        "git log -1; trap 'export FOO=1' DEBUG",
+        "trap - DEBUG; git log -1",
+        "trap; git log -1",
+        "trap -p DEBUG; git log -1",
+    ],
+)
+def test_a_call_or_trap_that_gives_git_nothing_is_allowed(command: str) -> None:
+    """Ordinary functions and traps beside git still run."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
 
 
 def test_only_loops_and_functions_can_run_again() -> None:
