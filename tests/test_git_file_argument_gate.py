@@ -6754,6 +6754,11 @@ def test_nested_evals_are_read_to_the_depth_limit() -> None:
         ("f() { bash; }; f <x", ["bash"]),
         ("f() { bash; }; f", []),
         ("f() { bash; }; eval f", []),
+        ("f() { bash; }; echo x | eval 'true; f'", ["bash"]),
+        ("f() { bash; }; g() { f; }; echo x | g", ["bash"]),
+        ("f() { bash; }; g() { f; }; g", []),
+        # Both bodies of a name defined twice, read apart.
+        ("f() ( bash ); f() ( sh ); echo x | f", ["bash", "sh"]),
         ("true; { bash; }", []),
         ("true || { bash; }", []),
         ("echo x | cat; { bash; }", []),
@@ -6784,6 +6789,19 @@ def test_a_pipe_reaches_only_the_compound_it_feeds(
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval f",
         "f() { bash; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog f",
         "f() { bash <<'EOF'\ngit diff HEAD\nEOF\n}; GIT_EXTERNAL_DIFF=prog f",
+        # A shell one call deeper, reading a here-document or a pipe.
+        "f() { bash <<'EOF'\ngit diff HEAD\nEOF\n}; g() { f; }; "
+        "GIT_EXTERNAL_DIFF=prog g",
+        "f() { bash; }; g() { f; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog g",
+        "f() { bash; }; echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog eval f",
+        # `eval` runs a whole command line, so the call can stand anywhere.
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval -- f",
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval 'true; f'",
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval 'if true; then f; fi'",
+        "f() { git diff HEAD; }; g() { eval 'true; f'; }; GIT_EXTERNAL_DIFF=prog g",
+        # The first body is the one the call runs.
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f; f() { ls; }",
+        "f() { gh pr view 1; }; GH_HOST=planted f",
         "trap 'export GIT_EXTERNAL_DIFF=prog' DEBUG; git diff HEAD",
         "trap -- 'export GIT_EXTERNAL_DIFF=prog' EXIT DEBUG; git diff HEAD",
         "trap 'true; set -a' DEBUG; git diff HEAD",
@@ -6807,9 +6825,18 @@ def test_a_variable_given_to_a_call_or_set_by_a_trap_reaches_git(command: str) -
         "f() { ls; }; g() { git log -1; }; FOO=1 f; g",
         "f() { git log -1; }; FOO=1 ls f; f",
         "f() { git log -1; }; FOO=1; f",
+        "f() { ls; }; g() { git log -1; }; FOO=1 eval 'true; f'; g",
+        "f() { ls; }; f() { pwd; }; FOO=1 f; git log -1",
+        # A function that calls itself is read once.
+        "f() { ls; f; }; FOO=1 f; git log -1",
+        # A name inside a string that is only printed is not a call.
+        "f() { git log -1; }; g() { echo 'see f'; }; FOO=1 g; f",
+        "f() { cat; }; echo x | f; git log -1",
         # The action changes nothing git gets, or runs after git.
         "trap 'echo hi' DEBUG; git log -1",
         "trap 'export FOO=1' EXIT; git log -1",
+        "trap 'export FOO=1' 0; git log -1",
+        "grep 'export FOO=1' docs; git log -1",
         "trap 'export FOO=1' DEBUG; ls",
         "git log -1; trap 'export FOO=1' DEBUG",
         "trap - DEBUG; git log -1",
@@ -6822,6 +6849,23 @@ def test_a_call_or_trap_that_gives_git_nothing_is_allowed(command: str) -> None:
 
     completed = _run(_payload(command))
     assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+def test_a_trap_action_that_cannot_be_read_is_refused() -> None:
+    """An unbalanced quote inside the action stops the check, so it is refused."""
+
+    completed = _run(_payload("trap \"echo '\" DEBUG; git log -1"))
+    assert completed.returncode == 2
+    assert "Blocked" in completed.stderr
+
+
+def test_a_file_written_by_a_replaced_function_is_refused() -> None:
+    """A redirection reaches the body the call ran, not only the last one."""
+
+    command = "f() { git diff HEAD; }; f >.env; f() { ls; }"
+    completed = _run(_payload(command))
+    assert completed.returncode == 2
+    assert "Blocked" in completed.stderr
 
 
 def test_only_loops_and_functions_can_run_again() -> None:

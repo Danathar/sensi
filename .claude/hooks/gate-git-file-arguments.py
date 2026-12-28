@@ -288,6 +288,7 @@ being worked out after `_BUDGET_SECONDS` is a refusal, not a pass. A
 to take minutes here and then run.
 """
 
+from collections.abc import Iterator
 import contextlib
 import fnmatch
 import io
@@ -3297,8 +3298,9 @@ def _compound_parts(
     follow its closing word, which is where its redirections stand:
     `{ git diff HEAD; } >.env` is the body `git diff HEAD ;` and the words
     `> .env`. A function is `NAME ()` or `function NAME` before a compound
-    body, `{ ...; }` or another. The command line `eval` or `trap` runs is
-    read the same way, so a function defined there is called later.
+    body, `{ ...; }` or another. A name defined twice keeps both bodies, as a
+    call between the two runs the first. The command line `eval` or `trap`
+    runs is read the same way, so a function defined there is called later.
 
     `repeated`, when given, collects the bodies of loops and functions, which
     can run after a command written later. `fed`, when given, collects the
@@ -3333,7 +3335,7 @@ def _compound_parts(
         if tail is not None:
             body, owner = tail
             units.append((body, command, twins))
-            functions[owner] = body
+            functions.setdefault(owner, []).extend([";", *body])
             if (
                 fed is not None
                 and closed is not None
@@ -3343,13 +3345,12 @@ def _compound_parts(
         else:
             units.append((None, command, twins))
             runs = _command_words(command)[0]
-            if (
-                fed is not None
-                and runs
-                and runs[0] in functions
-                and (piped_command or any(twin.startswith("<") for twin in twins))
+            if fed is not None and (
+                piped_command or any(twin.startswith("<") for twin in twins)
             ):
-                fed.append((functions[runs[0]], functions[runs[0]]))
+                # What feeds a call feeds the functions its body calls too.
+                called = _called_functions(runs, functions)
+                fed.extend((body, body) for body in _reached_bodies(called, functions))
             if runs and runs[0] in _STRING_RUNNERS:
                 operands = runs[1:]
                 while operands and operands[0].startswith("-"):
@@ -3436,6 +3437,46 @@ def _compound_parts(
     close()
 
 
+# What stands between two command names in a string `eval` or `trap` runs.
+_NAME_BREAKS = re.compile(r"[\s;&|<>(){}'\"\\`$]+")
+
+
+def _words_run(words: list[str]) -> list[str]:
+    """Return `words`, with those inside the strings an `eval` or `trap` runs.
+
+    `eval 'true; f'` calls f, and the string is one word here. It is split at
+    every quote and separator, so a string nested in it is read as well.
+    """
+
+    if _STRING_RUNNERS.isdisjoint(words):
+        return words
+    return [*words, *_NAME_BREAKS.split(" ".join(words))]
+
+
+def _called_functions(
+    words: list[str], functions: dict[str | None, list[str]]
+) -> list[str]:
+    """Return the functions a simple command calls, by name or through `eval`."""
+
+    names = _words_run(words) if words[:1] == ["eval"] else words[:1]
+    return [name for name in names if name in functions]
+
+
+def _reached_bodies(
+    words: list[str], functions: dict[str | None, list[str]]
+) -> Iterator[list[str]]:
+    """Yield `words`, then the body of each function they call, however deep."""
+
+    pending, seen = [words], set()
+    while pending:
+        body = pending.pop()
+        yield body
+        for word in _words_run(body):
+            if word in functions and word not in seen:
+                seen.add(word)
+                pending.append(functions[word])
+
+
 def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> bool:
     """Whether `words` run git, a gated allow row or a guarded command line.
 
@@ -3443,19 +3484,12 @@ def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> b
     however deep: `f() { g; }; g() { git diff HEAD; }; f >.env` runs git.
     """
 
-    pending, seen, guarded = [words], set(), False
-    while pending and not guarded:
-        body = pending.pop()
-        guarded = (
-            _runs_git(body)
-            or _gated_row(body, range(len(body))) is not None
-            or any(_command_strings(word) for word in body)
-        )
-        for word in body:
-            if word in functions and word not in seen:
-                seen.add(word)
-                pending.append(functions[word])
-    return guarded
+    return any(
+        _runs_git(body)
+        or _gated_row(body, range(len(body))) is not None
+        or any(_command_strings(word) for word in body)
+        for body in _reached_bodies(words, functions)
+    )
 
 
 def _calls_with_a_variable(
@@ -3464,20 +3498,22 @@ def _calls_with_a_variable(
     """Whether `NAME=value f` calls a function that runs a guarded command.
 
     bash exports the variable to every command in the body while the call
-    lasts: `f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f` runs prog. A
-    body that starts a shell counts too, as what that shell reads may be git.
+    lasts: `f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f` runs prog, and
+    so does `GIT_EXTERNAL_DIFF=prog eval 'true; f'`. A body that starts a
+    shell counts too, as what that shell reads may be git, and so does a body
+    that calls such a function.
     """
 
+    called: list[str] = []
     for _body, command, _twins in units:
         words, _wrappers, assigned = _command_words(command)
-        called = words[1:] if words[:1] == ["eval"] else words
-        if not assigned or not called or called[0] not in functions:
-            continue
-        if _runs_guarded(called[:1], functions) or any(
-            _is_program(word, _SHELLS) for word in functions[called[0]]
-        ):
-            return True
-    return False
+        if assigned:
+            called.extend(_called_functions(words, functions))
+    return _runs_guarded(called, functions) or any(
+        _is_program(word, _SHELLS)
+        for body in _reached_bodies(called, functions)
+        for word in body
+    )
 
 
 def _trap_changes_a_variable(words: list[str]) -> bool:
@@ -3501,7 +3537,7 @@ def _trap_changes_a_variable(words: list[str]) -> bool:
         or _turns_on_allexport(segment)
         or _drops_settings_env(segment)
         or _assigns_a_reaching_name(segment, inner_words) is not None
-        for segment, _twins in segments[1:]
+        for segment, _twins in segments
     )
 
 
