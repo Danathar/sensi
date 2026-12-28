@@ -288,6 +288,7 @@ being worked out after `_BUDGET_SECONDS` is a refusal, not a pass. A
 to take minutes here and then run.
 """
 
+from collections.abc import Iterator
 import contextlib
 import fnmatch
 import io
@@ -3046,12 +3047,18 @@ def _reads_commands_from_input(
 
     `echo 'git diff' | bash` and `bash <<EOF` run git in the environment bash
     was given, and no string stands after the shell's name to say so. Any
-    such shell counts, whatever arrives on its standard input.
+    such shell counts, whatever arrives on its standard input. A command
+    `eval` runs reads that input too: `eval 'source /dev/stdin'`.
     """
 
     if not (piped or any(twin.startswith("<") for twin in twins)):
         return False
     words, wrappers, _assigned = _command_words(segment)
+    if words[:1] == ["eval"]:
+        # The first segment returned is the `eval` itself.
+        run = _eval_segments([(words, words)])[0][1:]
+        if any(_reads_commands_from_input(*inner, True) for inner in run):
+            return True
     if wrappers:
         expanded = _wrapped_expansion(words, wrappers[-1])
     else:
@@ -3297,8 +3304,9 @@ def _compound_parts(
     follow its closing word, which is where its redirections stand:
     `{ git diff HEAD; } >.env` is the body `git diff HEAD ;` and the words
     `> .env`. A function is `NAME ()` or `function NAME` before a compound
-    body, `{ ...; }` or another. The command line `eval` or `trap` runs is
-    read the same way, so a function defined there is called later.
+    body, `{ ...; }` or another. A name defined twice keeps both bodies, as a
+    call between the two runs the first. The command line `eval` or `trap`
+    runs is read the same way, so a function defined there is called later.
 
     `repeated`, when given, collects the bodies of loops and functions, which
     can run after a command written later. `fed`, when given, collects the
@@ -3333,7 +3341,7 @@ def _compound_parts(
         if tail is not None:
             body, owner = tail
             units.append((body, command, twins))
-            functions[owner] = body
+            functions.setdefault(owner, []).extend([";", *body])
             if (
                 fed is not None
                 and closed is not None
@@ -3343,13 +3351,12 @@ def _compound_parts(
         else:
             units.append((None, command, twins))
             runs = _command_words(command)[0]
-            if (
-                fed is not None
-                and runs
-                and runs[0] in functions
-                and (piped_command or any(twin.startswith("<") for twin in twins))
+            if fed is not None and (
+                piped_command or any(twin.startswith("<") for twin in twins)
             ):
-                fed.append((functions[runs[0]], functions[runs[0]]))
+                # What feeds a call feeds the functions its body calls too.
+                called = _called_functions(runs, functions)
+                fed.extend((body, body) for body in _reached_bodies(called, functions))
             if runs and runs[0] in _STRING_RUNNERS:
                 operands = runs[1:]
                 while operands and operands[0].startswith("-"):
@@ -3436,6 +3443,46 @@ def _compound_parts(
     close()
 
 
+# What stands between two command names in a string `eval` or `trap` runs.
+_NAME_BREAKS = re.compile(r"[\s;&|<>(){}'\"\\`$]+")
+
+
+def _words_run(words: list[str]) -> list[str]:
+    """Return `words`, with those inside the strings an `eval` or `trap` runs.
+
+    `eval 'true; f'` calls f, and the string is one word here. It is split at
+    every quote and separator, so a string nested in it is read as well.
+    """
+
+    if _STRING_RUNNERS.isdisjoint(words):
+        return words
+    return [*words, *_NAME_BREAKS.split(" ".join(words))]
+
+
+def _called_functions(
+    words: list[str], functions: dict[str | None, list[str]]
+) -> list[str]:
+    """Return the functions a simple command calls, by name or through `eval`."""
+
+    names = _words_run(words) if words[:1] == ["eval"] else words[:1]
+    return [name for name in names if name in functions]
+
+
+def _reached_bodies(
+    words: list[str], functions: dict[str | None, list[str]]
+) -> Iterator[list[str]]:
+    """Yield `words`, then the body of each function they call, however deep."""
+
+    pending, seen = [words], set()
+    while pending:
+        body = pending.pop()
+        yield body
+        for word in _words_run(body):
+            if word in functions and word not in seen:
+                seen.add(word)
+                pending.append(functions[word])
+
+
 def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> bool:
     """Whether `words` run git, a gated allow row or a guarded command line.
 
@@ -3443,36 +3490,85 @@ def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> b
     however deep: `f() { g; }; g() { git diff HEAD; }; f >.env` runs git.
     """
 
-    pending, seen, guarded = [words], set(), False
-    while pending and not guarded:
-        body = pending.pop()
-        guarded = (
-            _runs_git(body)
-            or _gated_row(body, range(len(body))) is not None
-            or any(_command_strings(word) for word in body)
+    return any(
+        _runs_git(body)
+        or _gated_row(body, range(len(body))) is not None
+        or any(_command_strings(word) for word in body)
+        for body in _reached_bodies(words, functions)
+    )
+
+
+def _calls_with_a_variable(
+    units: list[_Unit], functions: dict[str | None, list[str]]
+) -> bool:
+    """Whether `NAME=value f` calls a function that runs a guarded command.
+
+    bash exports the variable to every command in the body while the call
+    lasts: `f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f` runs prog, and
+    so does `GIT_EXTERNAL_DIFF=prog eval 'true; f'`. A body that starts a
+    shell counts too, as what that shell reads may be git, and so does a body
+    with a command that runs what it reads (`source /dev/stdin`, `su`), or
+    one that calls such a function.
+    """
+
+    called: list[str] = []
+    for _body, command, _twins in units:
+        words, _wrappers, assigned = _command_words(command)
+        if assigned:
+            called.extend(_called_functions(words, functions))
+    return _runs_guarded(called, functions) or any(
+        any(_is_program(word, _SHELLS) for word in body)
+        # `.` and `source` are read in command position only: `find .`
+        or any(
+            _reads_commands_from_input(segment, [], True)
+            for segment, _twins in _segments(body, body)
         )
-        for word in body:
-            if word in functions and word not in seen:
-                seen.add(word)
-                pending.append(functions[word])
-    return guarded
+        for body in _reached_bodies(called, functions)
+    )
+
+
+def _trap_changes_a_variable(words: list[str]) -> bool:
+    """Whether a `trap` saves an action that changes what a later git gets.
+
+    `trap 'export GIT_EXTERNAL_DIFF=prog' DEBUG; git diff HEAD` runs the
+    export before git. An action for EXIT alone runs after every command of
+    the string, so it changes nothing for them. An action that cannot be read
+    raises, which the caller refuses.
+    """
+
+    operands = words[1:]
+    if operands[:1] == ["--"]:
+        operands = operands[1:]
+    if words[:1] != ["trap"] or not set(operands[1:]) - {"EXIT", "0"}:
+        return False
+    action = ["eval", operands[0]]
+    segments, inner_words = _eval_segments([(action, action)])
+    return any(
+        _exports_a_name(segment)
+        or _turns_on_allexport(segment)
+        or _drops_settings_env(segment)
+        or _assigns_a_reaching_name(segment, inner_words) is not None
+        for segment, _twins in segments
+    )
 
 
 def _late_or_fed(
     words: list[str], masked: list[str]
-) -> tuple[bool, list[_Words], bool]:
+) -> tuple[bool, list[_Words], bool, bool]:
     """Read what the per-segment checks cannot place in order or see as fed.
 
     The first value is whether a loop or a function body runs a guarded
     command. The second is each shell, with its twins, inside a group, `if`,
     loop, subshell or function that a pipe or redirection feeds. The third is
-    whether a loop or a function body holds a shell reading its input.
+    whether a loop or a function body holds a shell reading its input. The
+    fourth is whether a call gives such a function a variable.
     """
 
     functions: dict[str | None, list[str]] = {}
     repeated: list[_Words] = []
     fed: list[_Words] = []
-    _compound_parts(words, masked, (functions, [], []), 0, repeated, fed)
+    units: list[_Unit] = []
+    _compound_parts(words, masked, (functions, units, []), 0, repeated, fed)
     late = any(_runs_guarded(body, functions) for body, _masked in repeated)
     looped = False
     for body in repeated:
@@ -3487,7 +3583,7 @@ def _late_or_fed(
         for segment, twins in _segments(*body)
         if _reads_commands_from_input(segment, twins, True)
     ]
-    return late, shells, looped
+    return late, shells, looped, _calls_with_a_variable(units, functions)
 
 
 def _compound_redirection(words: list[str], masked: list[str]) -> str | None:
@@ -3925,6 +4021,11 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         words_run = _command_words(segment)[0]
         if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[1:])):
             trapped = True
+        try:
+            exported = exported or _trap_changes_a_variable(words_run)
+        except (_Unreadable, ValueError) as unreadable:
+            print(f"Blocked: {unreadable}", file=sys.stderr)
+            return 2
         cleared = _clears_settings_env(segment, fed_shell)
         if cleared is not None:
             print(_cleared_refusal(cleared), file=sys.stderr)
@@ -4181,7 +4282,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             return 2
 
     try:
-        late, fed_shells, looped_shell = _late_or_fed(words, masked)
+        late, fed_shells, looped_shell, given = _late_or_fed(words, masked)
     except (_Unreadable, ValueError) as unreadable:
         print(f"Blocked: {unreadable}", file=sys.stderr)
         return 2
@@ -4193,7 +4294,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         if dropped is not None:
             print(_cleared_refusal(dropped), file=sys.stderr)
             return 2
-    changes = exported or stripped or reached is not None
+    changes = exported or stripped or given or reached is not None
     if fed_shells and changes:
         print(
             "Blocked: a pipe or redirection feeds a shell inside a group, `if`, "
@@ -4208,7 +4309,8 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             "Blocked: a function or loop body runs git, gh, python3 or ruff, and "
             "this string also exports, unsets or reassigns a variable that "
             "reaches it: `f() { git diff; }; export GIT_EXTERNAL_DIFF=prog; f` "
-            "runs prog. Run the two in separate calls.",
+            "runs prog, and so does `GIT_EXTERNAL_DIFF=prog f`. Run the two in "
+            "separate calls.",
             file=sys.stderr,
         )
         return 2

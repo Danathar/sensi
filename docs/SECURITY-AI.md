@@ -127,7 +127,18 @@ supply-chain concern.
   function body and the string exports a name anywhere, a here-document naming a
   guarded command is refused. A `trap` that saves a git command
   is refused when the string exports a name afterwards, and a function or loop
-  body that runs one is refused when the string exports a name anywhere.
+  body that runs one is refused when the string exports a name anywhere. A
+  variable written before a call (`NAME=value f`, or `NAME=value eval 'true;
+  f'`) reaches every command in the function and in the functions it calls, so
+  it is refused when one of them runs a guarded command. It is also refused when
+  a pipe or redirection feeds a shell, `source`, its dot form or `su` there,
+  and when one of those reads its input there and a here-document or printed
+  text names a guarded command. `eval` passes its input on to what it runs. A
+  call to a function that only runs a script (`bash build.sh`) is allowed. A
+  `trap` action that exports, unsets or reassigns a variable counts as an
+  export for any signal, such as `DEBUG` or `ERR`, unless the trap is for
+  `EXIT` alone, which runs last. A function defined twice is judged by both
+  bodies.
   Two of git's allow rows write or read files through git itself. A start
   point after `git checkout -b NAME` makes git write that commit's files over
   the working tree, its copy of the settings file, the hooks and the test
