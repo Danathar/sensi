@@ -127,7 +127,10 @@ supply-chain concern.
   function body and the string exports a name anywhere, a here-document naming a
   guarded command is refused. A `trap` that saves a git command
   is refused when the string exports a name afterwards, and a function or loop
-  body that runs one is refused when the string exports a name anywhere.
+  body that runs one is refused when the string exports a name anywhere. A
+  variable written before a call (`NAME=value f`) reaches every command in the
+  function, and a `trap ... DEBUG` action runs before the next command, so both
+  count as exports.
   Two of git's allow rows write or read files through git itself. A start
   point after `git checkout -b NAME` makes git write that commit's files over
   the working tree, its copy of the settings file, the hooks and the test

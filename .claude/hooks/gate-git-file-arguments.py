@@ -3458,21 +3458,70 @@ def _runs_guarded(words: list[str], functions: dict[str | None, list[str]]) -> b
     return guarded
 
 
+def _calls_with_a_variable(
+    units: list[_Unit], functions: dict[str | None, list[str]]
+) -> bool:
+    """Whether `NAME=value f` calls a function that runs a guarded command.
+
+    bash exports the variable to every command in the body while the call
+    lasts: `f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f` runs prog. A
+    body that starts a shell counts too, as what that shell reads may be git.
+    """
+
+    for _body, command, _twins in units:
+        words, _wrappers, assigned = _command_words(command)
+        called = words[1:] if words[:1] == ["eval"] else words
+        if not assigned or not called or called[0] not in functions:
+            continue
+        if _runs_guarded(called[:1], functions) or any(
+            _is_program(word, _SHELLS) for word in functions[called[0]]
+        ):
+            return True
+    return False
+
+
+def _trap_changes_a_variable(words: list[str]) -> bool:
+    """Whether a `trap` saves an action that changes what a later git gets.
+
+    `trap 'export GIT_EXTERNAL_DIFF=prog' DEBUG; git diff HEAD` runs the
+    export before git. An action for EXIT alone runs after every command of
+    the string, so it changes nothing for them. An action that cannot be read
+    raises, which the caller refuses.
+    """
+
+    operands = words[1:]
+    if operands[:1] == ["--"]:
+        operands = operands[1:]
+    if words[:1] != ["trap"] or not set(operands[1:]) - {"EXIT", "0"}:
+        return False
+    action = ["eval", operands[0]]
+    segments, inner_words = _eval_segments([(action, action)])
+    return any(
+        _exports_a_name(segment)
+        or _turns_on_allexport(segment)
+        or _drops_settings_env(segment)
+        or _assigns_a_reaching_name(segment, inner_words) is not None
+        for segment, _twins in segments[1:]
+    )
+
+
 def _late_or_fed(
     words: list[str], masked: list[str]
-) -> tuple[bool, list[_Words], bool]:
+) -> tuple[bool, list[_Words], bool, bool]:
     """Read what the per-segment checks cannot place in order or see as fed.
 
     The first value is whether a loop or a function body runs a guarded
     command. The second is each shell, with its twins, inside a group, `if`,
     loop, subshell or function that a pipe or redirection feeds. The third is
-    whether a loop or a function body holds a shell reading its input.
+    whether a loop or a function body holds a shell reading its input. The
+    fourth is whether a call gives such a function a variable.
     """
 
     functions: dict[str | None, list[str]] = {}
     repeated: list[_Words] = []
     fed: list[_Words] = []
-    _compound_parts(words, masked, (functions, [], []), 0, repeated, fed)
+    units: list[_Unit] = []
+    _compound_parts(words, masked, (functions, units, []), 0, repeated, fed)
     late = any(_runs_guarded(body, functions) for body, _masked in repeated)
     looped = False
     for body in repeated:
@@ -3487,7 +3536,7 @@ def _late_or_fed(
         for segment, twins in _segments(*body)
         if _reads_commands_from_input(segment, twins, True)
     ]
-    return late, shells, looped
+    return late, shells, looped, _calls_with_a_variable(units, functions)
 
 
 def _compound_redirection(words: list[str], masked: list[str]) -> str | None:
@@ -3925,6 +3974,11 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         words_run = _command_words(segment)[0]
         if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[1:])):
             trapped = True
+        try:
+            exported = exported or _trap_changes_a_variable(words_run)
+        except (_Unreadable, ValueError) as unreadable:
+            print(f"Blocked: {unreadable}", file=sys.stderr)
+            return 2
         cleared = _clears_settings_env(segment, fed_shell)
         if cleared is not None:
             print(_cleared_refusal(cleared), file=sys.stderr)
@@ -4181,7 +4235,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             return 2
 
     try:
-        late, fed_shells, looped_shell = _late_or_fed(words, masked)
+        late, fed_shells, looped_shell, given = _late_or_fed(words, masked)
     except (_Unreadable, ValueError) as unreadable:
         print(f"Blocked: {unreadable}", file=sys.stderr)
         return 2
@@ -4193,7 +4247,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
         if dropped is not None:
             print(_cleared_refusal(dropped), file=sys.stderr)
             return 2
-    changes = exported or stripped or reached is not None
+    changes = exported or stripped or given or reached is not None
     if fed_shells and changes:
         print(
             "Blocked: a pipe or redirection feeds a shell inside a group, `if`, "
@@ -4208,7 +4262,8 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             "Blocked: a function or loop body runs git, gh, python3 or ruff, and "
             "this string also exports, unsets or reassigns a variable that "
             "reaches it: `f() { git diff; }; export GIT_EXTERNAL_DIFF=prog; f` "
-            "runs prog. Run the two in separate calls.",
+            "runs prog, and so does `GIT_EXTERNAL_DIFF=prog f`. Run the two in "
+            "separate calls.",
             file=sys.stderr,
         )
         return 2
