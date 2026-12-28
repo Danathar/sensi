@@ -6806,6 +6806,13 @@ def test_a_pipe_reaches_only_the_compound_it_feeds(
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval 'true; f'",
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog eval 'if true; then f; fi'",
         "f() { git diff HEAD; }; g() { eval 'true; f'; }; GIT_EXTERNAL_DIFF=prog g",
+        # What `eval` runs reads the pipe the `eval` was given.
+        "echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog eval bash",
+        "echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog eval 'source /dev/stdin'",
+        "echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog eval 'true; . /dev/stdin'",
+        "echo 'git diff HEAD' | GIT_EXTERNAL_DIFF=prog command eval eval su",
+        "f() { eval 'source /dev/stdin'; }; echo 'git diff HEAD' | "
+        "GIT_EXTERNAL_DIFF=prog f",
         # The first body is the one the call runs.
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=prog f; f() { ls; }",
         "f() { gh pr view 1; }; GH_HOST=planted f",
@@ -6833,6 +6840,12 @@ def test_a_variable_given_to_a_call_or_set_by_a_trap_reaches_git(command: str) -
         "f() { git log -1; }; FOO=1 ls f; f",
         "f() { git log -1; }; FOO=1; f",
         "f() { find .; }; FOO=1 f; git log -1",
+        "f() { eval 'find .'; }; echo x | FOO=1 f; git log -1",
+        # A shell or `source` that nothing feeds, with no guarded command.
+        "f() { bash build.sh; }; FOO=1 f; git log -1",
+        "f() { source ./env.sh; }; FOO=1 f; git log -1",
+        "f() { bash; }; FOO=1 f; git log -1",
+        "f() { su; }; FOO=1 f; git log -1",
         "f() { ls; }; g() { git log -1; }; FOO=1 eval 'true; f'; g",
         "f() { ls; }; f() { pwd; }; FOO=1 f; git log -1",
         # A function that calls itself is read once.

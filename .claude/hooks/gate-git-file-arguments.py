@@ -3047,12 +3047,18 @@ def _reads_commands_from_input(
 
     `echo 'git diff' | bash` and `bash <<EOF` run git in the environment bash
     was given, and no string stands after the shell's name to say so. Any
-    such shell counts, whatever arrives on its standard input.
+    such shell counts, whatever arrives on its standard input. A command
+    `eval` runs reads that input too: `eval 'source /dev/stdin'`.
     """
 
     if not (piped or any(twin.startswith("<") for twin in twins)):
         return False
     words, wrappers, _assigned = _command_words(segment)
+    if words[:1] == ["eval"]:
+        # The first segment returned is the `eval` itself.
+        run = _eval_segments([(words, words)])[0][1:]
+        if any(_reads_commands_from_input(*inner, True) for inner in run):
+            return True
     if wrappers:
         expanded = _wrapped_expansion(words, wrappers[-1])
     else:
