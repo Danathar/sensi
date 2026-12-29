@@ -509,18 +509,6 @@ mutant: if depth >= _MAX_STRING_DEPTH or checks[-1] > _MAX_STRING_CHECKS:
 reason: equivalent; checks holds one number, so its first and last entries are the same
 
 file: .claude/hooks/gate-git-file-arguments.py
-line: 3559
-original: if len(words) == 1 and _LONE_EXPANSION.fullmatch(words[0]):
-mutant: if len(words) == 1 and _LONE_EXPANSION.fullmatch(words[-1]):
-reason: equivalent; the test before it has just said words holds one word, so its first and last are the same
-
-file: .claude/hooks/gate-git-file-arguments.py
-line: 3560
-original: return segment if first or "@" not in words[0] else None
-mutant: return segment if first or "@" not in words[-1] else None
-reason: equivalent; this line runs only when words holds one word, so its first and last are the same
-
-file: .claude/hooks/gate-git-file-arguments.py
 line: 3592
 original: if not called:
 mutant: if False:

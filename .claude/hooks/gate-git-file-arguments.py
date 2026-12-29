@@ -1917,13 +1917,13 @@ def _builtin_arithmetic_names(words: list[str], command: list[str]) -> list[str]
 def _assigns_a_reaching_name(segment: list[str], command: list[str]) -> str | None:
     """Return the name in `_REACHING_NAMES` this segment assigns, if any.
 
-    A stand-alone `NAME=value`, with no command after it, and the builtins in
-    `_ASSIGNING_BUILTINS` both give a value to a name that is already
-    exported, and bash hands the new value to every later command of the
-    string. A leading assignment in front of a command is not this: it
-    reaches that command only, and the git and allow-row checks refuse it.
-    `command` is every word of the string, for the attribute that changes
-    what a later assignment does.
+    A stand-alone `NAME=value`, with no command after it, the builtins in
+    `_ASSIGNING_BUILTINS`, and a `declare`, `typeset` or `local` with a value
+    all give a value to a name that is already exported, and bash hands the
+    new value to every later command of the string. A leading assignment in
+    front of a command is not this: it reaches that command only, and the git
+    and allow-row checks refuse it. `command` is every word of the string, for
+    the attribute that changes what a later assignment does.
     """
 
     words, _wrappers, _assigned = _command_words(segment)
@@ -1935,6 +1935,9 @@ def _assigns_a_reaching_name(segment: list[str], command: list[str]) -> str | No
         # so the wrappers `_command_words` steps over are not a way past.
         # The builtin's own name is read too: none of them is a reaching name.
         names += [_assigned_name(word) for word in words]
+    elif words and words[0] in _ATTRIBUTE_DECLARERS:
+        # Only a value counts here: `local HOME` gives the name none.
+        names += [_assigned_name(word) for word in words if _ASSIGNMENT.match(word)]
     return next((name for name in names if _reaches_git(name)), None)
 
 
@@ -3532,19 +3535,39 @@ def _calls_with_a_variable(
 _RUNS_ITS_OPERAND = frozenset({"eval", "trap", "watch"})
 # A command that is one expansion and nothing else: `$1`, `${cmd}`, `$@`.
 _LONE_EXPANSION = re.compile(r"\$\{?(?:\w+|[@*])\}?")
+# A substitution inside a quoted word, `$(...)` with one level of parentheses
+# in it, or backticks. A deeper `$(` starts a match of its own.
+_QUOTED_COMMAND = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)|`([^`]*)`")
+
+
+def _quoted_commands(word: str) -> list[list[str]]:
+    """Return the words of each command line substituted inside `word`.
+
+    `echo "$(eval "$1")"` runs the `eval`, and the whole substitution is one
+    word here. One that cannot be lexed is read as running all of `word`.
+    """
+
+    found = []
+    for modern, backtick in _QUOTED_COMMAND.findall(word):
+        try:
+            found.append(_lex(_newlines_to_separators(modern or backtick)))
+        except ValueError:
+            found.append(["eval", word])
+    return found
 
 
 def _before_an_expanded_string(
-    segment: list[str], twins: list[str], piped: bool, first: bool
+    segment: list[str], twins: list[str], piped: bool, given: set[str]
 ) -> list[str] | None:
     """Return the words before the expansion `segment` runs as a command line.
 
     `eval "$1"`, `bash -c "$cmd"`, a bare `$1` and `bash <<<"$1"` in a function
     each run text the call may have passed in. None when nothing here does:
     `echo "$1"` prints it, and `bash build.sh "$1"` hands it to a script. The
-    whole segment comes back where no one word is the string. `first` says the
-    text is the call's first operand: `"$@"` runs that word and only passes on
-    the others, as in `run grep 'git diff' docs`.
+    whole segment comes back where no one word is the string. `given` holds the
+    positional parameters that start with the text, so `$1 HEAD` runs it when
+    it is the first operand. `"$@"` runs that word too and only passes on the
+    others, as in `run grep 'git diff' docs`.
     """
 
     if _reads_commands_from_input(segment, twins, piped):
@@ -3556,8 +3579,10 @@ def _before_an_expanded_string(
             for word in words
             if not (word.startswith("-") or _WRAPPER_NUMBER.fullmatch(word))
         ]
-    if len(words) == 1 and _LONE_EXPANSION.fullmatch(words[0]):
-        return segment if first or "@" not in words[0] else None
+    if words and _LONE_EXPANSION.fullmatch(words[0]):
+        operand = words[0].strip("${}")
+        if operand in given or (len(words) == 1 and operand != "@"):
+            return segment
     for index, word in enumerate(segment):
         if "$" not in word and "`" not in word:
             continue
@@ -3591,18 +3616,31 @@ def _runs_text_it_is_given(
     called = _called_functions(words, functions)
     if not called:
         return []
-    texts = [bool(_command_strings(word)) for word in words[1:]]
-    if not any(texts):
+    given = {
+        str(number)
+        for number, word in enumerate(words[1:], 1)
+        if _command_strings(word)
+    }
+    if not given:
         return []
+    if "1" in given:
+        given |= set("@*")
+    bodies = list(_reached_bodies(called, functions))
+    if any("shift" in body for body in bodies):
+        # A `shift` moves a later operand to the front, so any may be run.
+        given = set("123456789@*")
     found = []
-    for body in _reached_bodies(called, functions):
+    # `bodies` grows while it is read, by what quoted substitutions run.
+    for body in bodies:
         piped: set[int] = set()
         for inner, twins in _segments(body, body, piped):
-            before = _before_an_expanded_string(
-                inner, twins, id(inner) in piped, texts[0]
-            )
+            before = _before_an_expanded_string(inner, twins, id(inner) in piped, given)
             if before is not None:
                 found.append(before)
+            for word in inner:
+                for command in _quoted_commands(word):
+                    reached = list(_reached_bodies(command, functions))
+                    bodies += [more for more in reached if more not in bodies]
     return found
 
 
@@ -4086,7 +4124,8 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 "that value to this command with no export in sight. A "
                 "stand-alone `NAME=value`, the builtins that assign "
                 "(`read`, `mapfile`, `readarray`, `printf -v`, `getopts`, "
-                "`let`, `for`, `select`) and an arithmetic `(( NAME = 1 ))` "
+                "`let`, `for`, `select`), a `declare`, `typeset` or `local` "
+                "with a value, and an arithmetic `(( NAME = 1 ))` "
                 "or `$(( NAME = 1 ))` all do this. `GIT_CONFIG_COUNT=0; git "
                 "log -p` undoes the safe.bareRepository=explicit setting of "
                 ".claude/settings.json, `HOME=planted; git diff HEAD~1 HEAD` "
