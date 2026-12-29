@@ -6502,6 +6502,14 @@ def test_a_name_with_a_value_after_local_is_exported() -> None:
         (["read", "HOME"], "HOME"),
         (["let", "x=PATH=1"], "PATH"),
         (["echo", "x"], None),
+        (["declare", "HOME=/tmp"], "HOME"),
+        (["typeset", "-r", "XDG_CONFIG_HOME=/tmp"], "XDG_CONFIG_HOME"),
+        (["local", "c=$1", "PATH+=:/tmp"], "PATH"),
+        # No value, another name, no such builtin, and no command at all.
+        (["local", "HOME"], None),
+        (["local", "c=$1"], None),
+        (["echo", "HOME=/tmp"], None),
+        ([">", "out"], None),
     ],
 )
 def test_a_segment_that_assigns_a_reaching_name_is_named(
@@ -6959,6 +6967,82 @@ def test_git_passed_to_a_function_as_text_gets_no_variable(command: str) -> None
 )
 def test_text_passed_to_a_function_is_otherwise_allowed(command: str) -> None:
     """Helpers that run or print their argument still work."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { eval \"$1\"; }; declare HOME=planted; f 'git diff HEAD'",
+        "f() { eval \"$1\"; }; typeset HOME=planted; f 'git diff HEAD'",
+        "f() { local PATH=planted; eval \"$1\"; }; f 'git diff HEAD'",
+        'f() { local c="$1" HOME=planted; eval "$c"; }; f \'git diff HEAD\'',
+        "f() { eval \"$1\"; }; declare GIT_CONFIG_COUNT=0; f 'git log -p'",
+    ],
+)
+def test_a_declared_value_reaches_git_passed_as_text(command: str) -> None:
+    """`declare` and `local` change a name that is exported already (#824)."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "a new value, and the name is already exported" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Words after the expansion that names the command.
+        "f() { $1 --cached; }; GIT_EXTERNAL_DIFF=./m f 'git diff'",
+        "f() { $1 HEAD; }; GIT_EXTERNAL_DIFF=./m f 'git diff'",
+        "f() { $2 HEAD; }; GIT_EXTERNAL_DIFF=./m f label 'git diff'",
+        "f() { $@ HEAD; }; GIT_EXTERNAL_DIFF=./m f 'git diff'",
+        # A `shift` puts a later operand first.
+        "f() { shift; $@; }; GIT_EXTERNAL_DIFF=./m f x 'git diff HEAD'",
+        "f() { shift; $1 HEAD; }; GIT_EXTERNAL_DIFF=./m f x 'git diff'",
+        # A substitution inside a quoted word.
+        'f() { echo "$(eval "$1")"; }; GIT_EXTERNAL_DIFF=./m f \'git diff HEAD\'',
+        'f() { echo "`eval "$1"`"; }; GIT_EXTERNAL_DIFF=./m f \'git diff HEAD\'',
+        'f() { echo "$(GIT_EXTERNAL_DIFF=./m eval "$1")"; }; f \'git diff HEAD\'',
+        'f() { eval "$1"; }; g() { echo "$(f "$1")"; }; FOO=1 g \'git diff HEAD\'',
+        # The `)` in quotes cuts the substitution short, so it is not readable.
+        "f() { echo \"$(echo ':)'; $1)\"; }; GIT_EXTERNAL_DIFF=./m f 'git diff HEAD'",
+        # The text is kept in a variable, which is then the whole command.
+        "f() { c=$1; $c; }; GIT_EXTERNAL_DIFF=./m f 'git diff HEAD'",
+    ],
+)
+def test_other_ways_a_function_runs_its_text_get_no_variable(command: str) -> None:
+    """Three more ways a helper runs the git text it is given (#824)."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "Blocked" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Each form with nothing changed for git.
+        "f() { $1 --cached; }; f 'git diff'",
+        "f() { shift; $@; }; f x 'git diff HEAD'",
+        'f() { echo "$(eval "$1")"; }; f \'git diff HEAD\'',
+        # A `local` that names the argument, or gives no value git reads.
+        'f() { local c="$1"; eval "$c"; }; f \'git diff HEAD\'',
+        "f() { eval \"$1\"; }; declare count=1; f 'git diff HEAD'",
+        # The declaration comes after the call.
+        "f() { eval \"$1\"; }; f 'git diff HEAD'; declare HOME=planted",
+        # The text is an argument of the command that is run.
+        "f() { $1 \"$2\" docs; }; FOO=1 f grep 'git diff'",
+        "f() { \"$@\" docs; }; FOO=1 f grep 'git diff'",
+        # The substitution prints the text, or ends before the words that name it.
+        'f() { echo "$(echo "$1")"; }; FOO=1 f \'git diff HEAD\'',
+        "f() { echo \"$(date) eval $1\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { date; echo \"$1\"; }; FOO=1 f 'git diff HEAD'",
+    ],
+)
+def test_helpers_that_change_nothing_for_git_are_allowed(command: str) -> None:
+    """The wider reading of helpers leaves ordinary ones alone (#824)."""
 
     completed = _run(_payload(command))
     assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"

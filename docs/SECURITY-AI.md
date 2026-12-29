@@ -139,15 +139,17 @@ supply-chain concern.
   text names a guarded command. `eval` passes its input on to what it runs. A
   call to a function that only runs a script (`bash build.sh`) is allowed. A
   function that runs text it is given (`eval "$1"`, `bash -c "$1"`, a bare
-  `$1`) runs it in the same environment, so a call that passes it a guarded
-  command as text, such as `f() { eval "$1"; }; NAME=value f 'git diff HEAD'`,
-  is refused when a variable is set before the call or in the body, or when an
-  earlier export, unset or reassignment reaches it. A plain `local` or
-  `declare` alone does not count as an export for this rule, and with no such
-  change the call is allowed. A `trap` action that exports, unsets or
-  reassigns a variable counts as an export for any signal, such as `DEBUG` or
-  `ERR`, unless the trap is for `EXIT` alone, which runs last. A function
-  defined twice is judged by both bodies.
+  `$1` or `$1 HEAD`, `$@` after a `shift`, or one of these in a quoted
+  `"$(...)"`) runs it in the same environment, so a call that passes it a
+  guarded command as text, such as `f() { eval "$1"; }; NAME=value f 'git diff
+  HEAD'`, is refused when a variable is set before the call or in the body, or
+  when an earlier export, unset or reassignment reaches it. A plain `local`,
+  `declare` or `typeset` counts for this rule only when it gives a value to
+  `HOME`, `PATH`, `XDG_CONFIG_HOME` or a `GIT_CONFIG_*` name, so `local
+  c="$1"` is allowed, and with no such change the call is allowed. A `trap`
+  action that exports, unsets or reassigns a variable counts as an export for
+  any signal, such as `DEBUG` or `ERR`, unless the trap is for `EXIT` alone,
+  which runs last. A function defined twice is judged by both bodies.
   Two of git's allow rows write or read files through git itself. A start
   point after `git checkout -b NAME` makes git write that commit's files over
   the working tree, its copy of the settings file, the hooks and the test
