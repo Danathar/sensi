@@ -5576,7 +5576,7 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "an unset of a settings env name before git",
-        "if stripped and (_runs_git(segment) or in_string):",
+        "if stripped and (_runs_git(segment) or in_string or runners):",
         "if False:",
         "unset GIT_CONFIG_COUNT; git log -p",
     ),
@@ -6875,6 +6875,129 @@ def test_a_call_or_trap_that_gives_git_nothing_is_allowed(command: str) -> None:
     assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { eval \"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { bash -c \"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "export GIT_EXTERNAL_DIFF=prog; f() { eval \"$1\"; }; f 'git diff HEAD'",
+        "export GIT_EXTERNAL_DIFF=prog; f() { bash -c \"$1\"; }; f 'git diff HEAD'",
+        "f() { eval \"$1\"; }; set -a; f 'git diff HEAD'",
+        "f() { eval \"$1\"; }; HOME=planted; f 'git diff HEAD'",
+        "f() { eval \"$1\"; }; unset GIT_CONFIG_COUNT; f 'git log -p'",
+        "f() { eval \"$1\"; }; declare -x GIT_EXTERNAL_DIFF=prog; f 'git diff HEAD'",
+        # The text need not be the first operand, or reach eval as `$1`.
+        "f() { eval \"$2\"; }; GIT_EXTERNAL_DIFF=prog f label 'git diff HEAD'",
+        "f() { eval \"$@\"; }; GIT_EXTERNAL_DIFF=prog f label 'git diff HEAD'",
+        "f() { local c=$1; eval \"$c\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        # The function called passes the text on.
+        "f() { eval $1; }; g() { f \"$1\"; }; FOO=1 g 'git diff HEAD'",
+        # Other ways a body runs its text.
+        "f() { $1; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { ${1} 2>&1; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { $@; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { timeout -v 5 $1; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { $SHELL -c \"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { script -q --command=\"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "f() { bash <<<\"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        "export GIT_EXTERNAL_DIFF=prog; f() { echo \"$1\" | bash; }; f 'git diff HEAD'",
+        # The body sets up the environment itself.
+        "f() { GIT_EXTERNAL_DIFF=prog bash -c \"$1\"; }; f 'git diff HEAD'",
+        "f() { env -i bash -c \"$1\"; }; f 'git log -p'",
+        "f() { eval \"$1\"; }; GH_HOST=planted f 'gh pr view 1'",
+        # `trap` and `watch` run their operand with no `-c`, as `eval` does.
+        "export GIT_EXTERNAL_DIFF=prog; f() { trap \"$1\" EXIT; }; f 'git diff HEAD'",
+        "f() { watch \"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        # A bare `$2` runs the second operand.
+        "f() { $2; }; GIT_EXTERNAL_DIFF=prog f label 'git diff HEAD'",
+        # `$@` runs the first operand, whatever is passed after it.
+        "f() { $@; }; GIT_EXTERNAL_DIFF=prog f 'git diff' HEAD",
+        # A backtick is an expansion with no `$` in it.
+        "f() { eval \"`cat cmd.txt`\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        # The text is glued to the `-c` of a shell an expansion names.
+        "f() { $SHELL -c\"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+    ],
+)
+def test_git_passed_to_a_function_as_text_gets_no_variable(command: str) -> None:
+    """A function that runs its argument runs it in the call's environment."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "f() { eval \"$1\"; }; f 'git diff HEAD'",
+        "f() { bash -c \"$1\"; }; f 'git diff HEAD'",
+        "f() { local c=$1; eval \"$c\"; }; f 'git diff HEAD'",
+        "f() { env -u FOO bash -c \"$1\"; }; f 'git log -1'",
+        # The export comes after the call, so it cannot reach it.
+        "f() { eval \"$1\"; }; f 'git log -1'; export FOO=1",
+        # The text that is run names nothing guarded.
+        "f() { eval \"$1\"; }; FOO=1 f 'ls -l'; git status",
+        # The text is printed, or handed to a script or a program.
+        "f() { echo \"$1\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { bash build.sh \"$1\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { grep -c \"$1\" docs; }; FOO=1 f 'git diff HEAD'",
+        "f() { \"$@\"; }; FOO=1 f grep 'git diff' docs",
+        "f() { eval 'ls -l'; echo \"$1\"; }; FOO=1 f 'git diff HEAD'",
+        # Nothing is called.
+        "f() { eval \"$1\"; }; FOO=1 grep 'git diff' docs",
+        # The text is kept in a variable or an array, and nothing runs it.
+        "f() { c=$1; echo \"$c\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { args=(-e \"$1\"); grep \"${args[@]}\" docs; }; FOO=1 f 'git diff' 'now'",
+        # A shell option other than `-c`, or a `-c` that belongs to the script.
+        "f() { bash -x build.sh \"$1\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { bash build.sh \"$1\" -c; }; FOO=1 f 'git diff HEAD'",
+        # The `-c` after an expansion takes a plain word, not the text.
+        "f() { echo \"$1\"; $GREP -c foo docs; }; FOO=1 f 'git diff HEAD'",
+        # A plain `local` with an `x` in the name, or with an option but no `-x`.
+        "f() { local text=$1; eval \"$text\"; }; f 'git diff HEAD'",
+        "f() { local -r cmd=$1; eval \"$cmd\"; }; f 'git diff HEAD'",
+    ],
+)
+def test_text_passed_to_a_function_is_otherwise_allowed(command: str) -> None:
+    """Helpers that run or print their argument still work."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+def test_a_plain_local_still_counts_for_git_written_out() -> None:
+    """Only text passed to a function is judged without a plain `local`."""
+
+    for command in (
+        "f() { local FOO=1; git log -1; }; f",
+        "declare FOO=1; bash -c 'git log -1'",
+    ):
+        assert _run(_payload(command)).returncode == 2, command
+
+
+def test_a_plain_declare_still_counts_for_a_function_called_after_it() -> None:
+    """A `declare` can change a name that is exported already, and `f` runs git."""
+
+    completed = _run(_payload("f() { git status; }; declare PAGER=prog; f"))
+    assert completed.returncode == 2, completed.stderr
+    assert "a function or loop body runs git" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "segment",
+    [
+        # No function is called.
+        ["grep", "git diff", "docs"],
+        # The call passes no guarded command line.
+        ["f", "ls -l"],
+    ],
+)
+def test_a_call_that_passes_no_git_has_no_runners(segment: list[str]) -> None:
+    """The answer is an empty list, never None."""
+
+    functions = {"f": [";", "eval", "$1", ";"]}
+    assert _load_gate()._runs_text_it_is_given(segment, functions) == []
+
+
 def test_eval_behind_a_word_that_is_the_command_name_is_not_read() -> None:
     """After an assignment `then` is a program name, so no `eval` runs here."""
 
@@ -6889,6 +7012,55 @@ def test_a_trap_action_that_cannot_be_read_is_refused() -> None:
     completed = _run(_payload('trap "echo \'" DEBUG; git log -1'))
     assert completed.returncode == 2
     assert "Blocked" in completed.stderr
+
+
+def test_an_unreadable_trap_in_a_case_arm_is_refused() -> None:
+    """The arm's `(x)` hides the trap from the scan that finds functions.
+
+    That scan refuses other unreadable traps first, so this one is left to the
+    check that asks what a trap changes.
+    """
+
+    completed = _run(_payload("case x in (x) trap '\"' DEBUG;; esac; git log -1"))
+    assert completed.returncode == 2, completed.stderr
+    assert "No closing quotation" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{a..z}{a..z}t status",
+        "{1..40}{g,x}{i,x}t status",
+    ],
+)
+def test_a_name_built_by_a_range_too_long_to_list_is_refused(command: str) -> None:
+    """Past the cap a range is read as every character it can put in a word."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 2, f"{command!r} was not blocked"
+    assert "is a brace group the shell expands" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Past the cap, and no letter of a guarded name in it.
+        "echo {1..40}; git status",
+        # A letter and a number make no sequence, so bash keeps it as typed.
+        "echo {a..1}; git status",
+    ],
+)
+def test_a_range_that_builds_no_name_is_allowed(command: str) -> None:
+    """A range beside a git command is not read as naming one."""
+
+    completed = _run(_payload(command))
+    assert completed.returncode == 0, f"{command!r} was blocked: {completed.stderr}"
+
+
+def test_a_control_character_escape_is_decoded() -> None:
+    r"""`$'\cX'` is the control character of X, as bash decodes it."""
+
+    assert _load_gate()._decode_ansi_c(r"a\cib\c[") == "a\tb\x1b"
 
 
 def test_a_file_written_by_a_replaced_function_is_refused() -> None:
