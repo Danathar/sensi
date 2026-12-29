@@ -6905,6 +6905,17 @@ def test_a_call_or_trap_that_gives_git_nothing_is_allowed(command: str) -> None:
         "f() { GIT_EXTERNAL_DIFF=prog bash -c \"$1\"; }; f 'git diff HEAD'",
         "f() { env -i bash -c \"$1\"; }; f 'git log -p'",
         "f() { eval \"$1\"; }; GH_HOST=planted f 'gh pr view 1'",
+        # `trap` and `watch` run their operand with no `-c`, as `eval` does.
+        "export GIT_EXTERNAL_DIFF=prog; f() { trap \"$1\" EXIT; }; f 'git diff HEAD'",
+        "f() { watch \"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        # A bare `$2` runs the second operand.
+        "f() { $2; }; GIT_EXTERNAL_DIFF=prog f label 'git diff HEAD'",
+        # `$@` runs the first operand, whatever is passed after it.
+        "f() { $@; }; GIT_EXTERNAL_DIFF=prog f 'git diff' HEAD",
+        # A backtick is an expansion with no `$` in it.
+        "f() { eval \"`cat cmd.txt`\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
+        # The text is glued to the `-c` of a shell an expansion names.
+        "f() { $SHELL -c\"$1\"; }; GIT_EXTERNAL_DIFF=prog f 'git diff HEAD'",
     ],
 )
 def test_git_passed_to_a_function_as_text_gets_no_variable(command: str) -> None:
@@ -6933,6 +6944,17 @@ def test_git_passed_to_a_function_as_text_gets_no_variable(command: str) -> None
         "f() { eval 'ls -l'; echo \"$1\"; }; FOO=1 f 'git diff HEAD'",
         # Nothing is called.
         "f() { eval \"$1\"; }; FOO=1 grep 'git diff' docs",
+        # The text is kept in a variable or an array, and nothing runs it.
+        "f() { c=$1; echo \"$c\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { args=(-e \"$1\"); grep \"${args[@]}\" docs; }; FOO=1 f 'git diff' 'now'",
+        # A shell option other than `-c`, or a `-c` that belongs to the script.
+        "f() { bash -x build.sh \"$1\"; }; FOO=1 f 'git diff HEAD'",
+        "f() { bash build.sh \"$1\" -c; }; FOO=1 f 'git diff HEAD'",
+        # The `-c` after an expansion takes a plain word, not the text.
+        "f() { echo \"$1\"; $GREP -c foo docs; }; FOO=1 f 'git diff HEAD'",
+        # A plain `local` with an `x` in the name, or with an option but no `-x`.
+        "f() { local text=$1; eval \"$text\"; }; f 'git diff HEAD'",
+        "f() { local -r cmd=$1; eval \"$cmd\"; }; f 'git diff HEAD'",
     ],
 )
 def test_text_passed_to_a_function_is_otherwise_allowed(command: str) -> None:
@@ -6950,6 +6972,30 @@ def test_a_plain_local_still_counts_for_git_written_out() -> None:
         "declare FOO=1; bash -c 'git log -1'",
     ):
         assert _run(_payload(command)).returncode == 2, command
+
+
+def test_a_plain_declare_still_counts_for_a_function_called_after_it() -> None:
+    """A `declare` can change a name that is exported already, and `f` runs git."""
+
+    completed = _run(_payload("f() { git status; }; declare PAGER=prog; f"))
+    assert completed.returncode == 2, completed.stderr
+    assert "a function or loop body runs git" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "segment",
+    [
+        # No function is called.
+        ["grep", "git diff", "docs"],
+        # The call passes no guarded command line.
+        ["f", "ls -l"],
+    ],
+)
+def test_a_call_that_passes_no_git_has_no_runners(segment: list[str]) -> None:
+    """The answer is an empty list, never None."""
+
+    functions = {"f": [";", "eval", "$1", ";"]}
+    assert _load_gate()._runs_text_it_is_given(segment, functions) == []
 
 
 def test_eval_behind_a_word_that_is_the_command_name_is_not_read() -> None:
