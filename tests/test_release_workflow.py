@@ -42,6 +42,7 @@ import yaml
 _ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOW = _ROOT / ".github" / "workflows" / "release.yml"
 _NEXT_VERSION_SCRIPT = _ROOT / "scripts" / "next_version.py"
+_RELEASE_NOTES = _ROOT / "docs" / "release-notes"
 
 # The month the stubbed `date` reports, so a derived version is the same in
 # September as it is in any other month.
@@ -377,6 +378,38 @@ def test_exactly_one_job_runs_for_any_event() -> None:
     assert document["jobs"]["release"]["if"] == (
         "github.event_name != 'workflow_dispatch' || !inputs.prepare"
     )
+
+
+# --------------------------------------------------------------------------
+# The hand-written release notes.
+# --------------------------------------------------------------------------
+
+
+def test_the_release_is_published_with_the_hand_written_notes_on_top() -> None:
+    """The publish step reads this version's file and still lists the changes."""
+
+    inputs = _step("Publish the release")["with"]
+
+    assert inputs["body_path"] == (
+        "docs/release-notes/${{ steps.version.outputs.version }}.md"
+    )
+    assert inputs["generate_release_notes"] is True
+
+
+def test_every_release_notes_file_names_a_version_and_a_thermostat_check() -> None:
+    """A misnamed file is never read, and the check line must not be left out."""
+
+    calver = re.compile(_workflow()["env"]["CALVER_PATTERN"])
+    files = sorted(_RELEASE_NOTES.iterdir())
+    assert files, "docs/release-notes/ holds no notes"
+
+    for path in files:
+        assert path.suffix == ".md", f"{path.name} is not a Markdown file"
+        assert calver.fullmatch(path.stem), f"{path.name} is not named for a version"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert any(
+            line.startswith("**Checked on a real thermostat:**") for line in lines
+        ), f"{path.name} has no '**Checked on a real thermostat:**' line"
 
 
 # --------------------------------------------------------------------------

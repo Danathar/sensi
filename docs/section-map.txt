@@ -57,7 +57,7 @@
 ## When you are unsure
   prose: narrative: what to do when a fact cannot be checked
 ## Owner's standing decisions
-  prose: narrative: a standing ruling on which owner questions agents decide themselves
+  joined: tests/test_preapproved_boundary_changes.py
 
 [CLAUDE.md]
 ## The short version
@@ -208,7 +208,7 @@
   joined: tests/test_ai_ops_runbook_doc.py
 ## The nightly run fails
   joined: tests/test_ai_ops_runbook_doc.py
-## No Dependabot pull request appears
+## No Renovate pull request appears
   joined: tests/test_ai_ops_runbook_doc.py
 ## A release is refused
   joined: tests/test_ai_ops_runbook_doc.py
