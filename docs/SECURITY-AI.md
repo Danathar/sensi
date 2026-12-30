@@ -150,9 +150,9 @@ supply-chain concern.
   action that exports, unsets or reassigns a variable counts as an export for
   any signal, such as `DEBUG` or `ERR`, unless the trap is for `EXIT` alone,
   which runs last. When a `trap` saves a guarded command, a variable written
-  before `exit`, `source`, `.`, `eval` or a function call (`NAME=value exit`)
-  is refused, since the action can run with it. A `cd`, `pushd` or `popd` that
-  may leave the checkout is refused when it can run before a guarded command
+  before `exit`, `source`, its dot form, `eval` or a function call
+  (`NAME=value exit`) is refused, since the action can run with it. A `cd`,
+  `pushd` or `popd` that may leave the checkout is refused when it can run before a guarded command
   written earlier: in the same loop, or anywhere in a string where a `trap` or
   a function runs one. A `trap` action that changes folder counts from the
   `trap` on. A function defined twice is judged by both bodies.

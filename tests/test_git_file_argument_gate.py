@@ -6813,7 +6813,7 @@ def test_a_pipe_reaches_only_the_compound_it_feeds(
     """A shell in a group or function is fed by its own pipe and no other."""
 
     gate = _load_gate()
-    _late, shells, _looped, _given = gate._late_or_fed(*_lexed(gate, command))
+    _late, shells, _looped, _given, _moves = gate._late_or_fed(*_lexed(gate, command))
     assert [" ".join(segment) for segment, _twins in shells] == expected
 
 
