@@ -1370,6 +1370,14 @@ def test_a_variable_given_to_the_shell_that_runs_git_is_refused(
         "export GIT_EXTERNAL_DIFF=prog; bash <(echo 'git diff HEAD')",
         "trap 'git diff HEAD' EXIT; export GIT_EXTERNAL_DIFF=prog",
         "trap 'git diff HEAD' EXIT; set -a",
+        # A trap's action gets what stands in front of what it fires inside.
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog exit",
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog builtin exit",
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog command exit",
+        "trap 'git diff HEAD' RETURN; GIT_EXTERNAL_DIFF=prog source /dev/null",
+        "trap 'git diff HEAD' RETURN; GIT_EXTERNAL_DIFF=prog . /dev/null",
+        "trap 'git diff HEAD' ERR; GIT_EXTERNAL_DIFF=prog eval false",
+        "f() { exit; }; trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog f",
     ],
 )
 def test_an_export_reaches_git_in_any_shell_however_it_is_fed(command: str) -> None:
@@ -1510,6 +1518,19 @@ _FED = "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | "
         "echo 'git diff HEAD' | { true; GIT_EXTERNAL_DIFF=prog bash; }",
         "f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=prog; f",
         "for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=prog; done",
+        # bash also takes braces for the body of a `for` or `select`.
+        "for i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }",
+        "for i in 1 2\n{ git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }",
+        "for ((i=0;i<2;i++)) { git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }",
+        "select i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }",
+        # A folder change written later than git, or made by a trap's action.
+        "trap 'git diff -- x .env' EXIT; cd /tmp",
+        "trap 'git diff -- x .env' EXIT; pushd /tmp",
+        "trap 'cd /tmp' DEBUG; git diff -- x .env",
+        "f() { git diff -- x .env; }; cd; f",
+        "for i in 1 2; do git diff -- x .env; cd; done",
+        "for i in 1 2; { git diff -- x .env; cd; }",
+        "g() { cd; }; for i in 1 2; do git diff -- x .env; g; done",
         "for i in 1 2; do bash <<'EOF'\ngit diff HEAD\nEOF\n"
         "export GIT_EXTERNAL_DIFF=prog; done",
         "f() { bash <<'EOF'\ngit diff HEAD\nEOF\n}; export GIT_EXTERNAL_DIFF=prog; f",
@@ -1627,6 +1648,17 @@ def test_a_changed_setting_reaches_git_inside_a_command_string(
         "echo hi | bash -a",
         "git log --oneline | grep -a sh",
         "trap 'git status' EXIT; echo hi",
+        "trap 'git diff HEAD' EXIT; exit",
+        "trap 'git diff HEAD' EXIT; FOO=1 make",
+        "trap 'rm -f x' EXIT; FOO=1 exit",
+        "trap 'rm -f x' EXIT; cd /tmp",
+        "trap 'cd /tmp' EXIT; git log -1",
+        "f() { make; }; cd /tmp; f",
+        "for i in 1 2; do git log -1; done; cd",
+        "for i in 1 2; do make; cd; done",
+        "for i in 1 2; { echo; }; { git log -1; export FOO=1; }",
+        "for i in 1 2; { echo; }; git log -1; cd",
+        "for i in 1 2; { git log -1; }",
         # `.` is a folder behind a wrapper, not the builtin.
         "export LC_ALL=C; ls | xargs grep -rn foo .",
         "export FOO=1; ls | timeout 5 find . -name x",
