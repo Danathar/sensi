@@ -558,6 +558,43 @@ async def test_offset_number_reaches_the_wire(
     assert hass.states.get(entity_id).state == str(value)
 
 
+@pytest.mark.parametrize(
+    ("entity_id", "value"),
+    [
+        (TEMPERATURE_OFFSET, -6),
+        (TEMPERATURE_OFFSET, 6),
+        (HUMIDITY_OFFSET, -26),
+        (HUMIDITY_OFFSET, 26),
+    ],
+)
+async def test_an_offset_outside_the_thermostats_range_is_never_sent(
+    hass: HomeAssistant,
+    sensi_entry: MockConfigEntry,
+    sensi_backend: FakeSensiBackend,
+    entity_id: str,
+    value: int,
+) -> None:
+    """Home Assistant refuses the call, using the bounds the entity reports.
+
+    The client sends any offset it is given, so those bounds are the only
+    thing between a mistyped automation and the thermostat.
+    """
+    emitted_before = list(sensi_backend.emitted)
+
+    with pytest.raises(ServiceValidationError) as refused:
+        await hass.services.async_call(
+            NUMBER_DOMAIN,
+            SERVICE_SET_VALUE,
+            {ATTR_ENTITY_ID: entity_id, ATTR_VALUE: value},
+            blocking=True,
+        )
+    await hass.async_block_till_done()
+
+    assert refused.value.translation_key == "out_of_range"
+    assert sensi_backend.emitted == emitted_before
+    assert hass.states.get(entity_id).state == "0"
+
+
 async def test_backend_error_surfaces_to_the_caller(
     hass: HomeAssistant,
     sensi_entry: MockConfigEntry,
