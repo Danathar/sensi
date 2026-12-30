@@ -3286,6 +3286,9 @@ _COMMAND_LEADERS = frozenset({"then", "do", "else", "elif", "!", "time"})
 # The builtins whose operand is a command line this shell runs: `eval` at
 # once, `trap` when the signal comes (`DEBUG` before every later command).
 _STRING_RUNNERS = frozenset({"eval", "trap"})
+# The builtins a trap's action can fire inside of. The action then gets what
+# stands in front of them: `trap 'git diff' EXIT; GIT_EXTERNAL_DIFF=prog exit`.
+_TRAP_CARRIERS = frozenset({"exit", "source", ".", "eval"})
 
 _Unit = tuple[list[str] | None, list[str], list[str]]
 _Words = tuple[list[str], list[str]]
@@ -3410,6 +3413,15 @@ def _compound_parts(
         elif stack and twin == stack[-1][0] and (position or twin == ")"):
             closer, start, owner, around, piped = stack.pop()
             close()
+            if (
+                closer == "}"
+                and stack
+                and masked[stack[-1][1] - 1] in {"for", "select"}
+                and "do" not in masked[stack[-1][1] : start]
+            ):
+                # `for i in 1 2; { ...; }`: the braces are the loop's body, and
+                # no `done` follows.
+                closer, start, owner, around, piped = stack.pop()
             if around is None:
                 tail = (words[start : index - 1], owner)
                 closed = ((tail[0], masked[start : index - 1]), piped)
@@ -3418,6 +3430,10 @@ def _compound_parts(
             else:
                 command, twins, tail = around
             position = False
+            if closer == ")" and masked[start - 2 : start - 1] == ["for"]:
+                # `for ((...)) {`: the body may open with no separator.
+                close()
+                position = True
         elif twin in _SEPARATORS or not twin.strip(";&|"):
             # A `)` that closes nothing here ends a `case` pattern.
             empty = not command
@@ -3657,41 +3673,62 @@ def _only_declares(segment: list[str]) -> bool:
     )
 
 
-def _trap_changes_a_variable(words: list[str]) -> bool:
-    """Whether a `trap` saves an action that changes what a later git gets.
+def _trap_action(
+    words: list[str], functions: dict[str | None, list[str]]
+) -> tuple[list[list[str]], list[str]]:
+    """Return the segments, and inner words, a `trap` runs before a later git.
 
-    `trap 'export GIT_EXTERNAL_DIFF=prog' DEBUG; git diff HEAD` runs the
-    export before git. An action for EXIT alone runs after every command of
-    the string, so it changes nothing for them. An action that cannot be read
-    raises, which the caller refuses.
+    An action for EXIT alone runs after every command of the string, so it
+    changes nothing for them and comes back empty, as anything but a `trap`
+    does. One that calls a function that runs git is returned all the same:
+    `f() { git diff -- x .env; }; trap 'cd; f' EXIT` leaves the checkout
+    before that git. An action that cannot be read raises, which the caller
+    refuses.
     """
 
     operands = words[1:]
     if operands[:1] == ["--"]:
         operands = operands[1:]
-    if words[:1] != ["trap"] or not set(operands[1:]) - {"EXIT", "0"}:
-        return False
+    if words[:1] != ["trap"]:
+        return [], []
+    called = _called_functions(["eval", *operands], functions)
+    if not _runs_guarded(called, functions) and not set(operands[1:]) - {"EXIT", "0"}:
+        return [], []
     action = ["eval", operands[0]]
     segments, inner_words = _eval_segments([(action, action)])
+    return [segment for segment, _twins in segments], inner_words
+
+
+def _action_changes_a_variable(
+    segments: list[list[str]], inner_words: list[str]
+) -> bool:
+    """Whether a trap's action changes what a later git gets.
+
+    `trap 'export GIT_EXTERNAL_DIFF=prog' DEBUG; git diff HEAD` runs the
+    export before git.
+    """
+
     return any(
         _exports_a_name(segment)
         or _turns_on_allexport(segment)
         or _drops_settings_env(segment)
         or _assigns_a_reaching_name(segment, inner_words) is not None
-        for segment, _twins in segments
+        for segment in segments
     )
 
 
 def _late_or_fed(
     words: list[str], masked: list[str]
-) -> tuple[bool, list[_Words], bool, bool]:
+) -> tuple[bool, list[_Words], bool, bool, bool]:
     """Read what the per-segment checks cannot place in order or see as fed.
 
     The first value is whether a loop or a function body runs a guarded
     command. The second is each shell, with its twins, inside a group, `if`,
     loop, subshell or function that a pipe or redirection feeds. The third is
     whether a loop or a function body holds a shell reading its input. The
-    fourth is whether a call gives such a function a variable.
+    fourth is whether a call gives such a function a variable. The fifth is
+    whether a `cd` can run between two reads of a guarded command: one inside
+    the same loop, or any at all once a function's body runs one.
     """
 
     functions: dict[str | None, list[str]] = {}
@@ -3713,7 +3750,21 @@ def _late_or_fed(
         for segment, twins in _segments(*body)
         if _reads_commands_from_input(segment, twins, True)
     ]
-    return late, shells, looped, _calls_with_a_variable(units, functions)
+    moves = any(
+        _runs_guarded(body, functions)
+        for name, body in functions.items()
+        if name is not None
+    ) or any(
+        _runs_guarded(body, functions)
+        and any(
+            _changes_directory(segment)
+            for reached in _reached_bodies(body, functions)
+            for segment, _twins in _eval_segments(_segments(reached, reached))[0]
+        )
+        for body, _masked in repeated
+    )
+    given = _calls_with_a_variable(units, functions)
+    return late, shells, looped, given, moves
 
 
 def _compound_redirection(words: list[str], masked: list[str]) -> str | None:
@@ -3958,6 +4009,9 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
     # The segments a pipe feeds, and whether a `trap` saved a guarded string.
     piped: set[int] = set()
     trapped = False
+    # Whether an assignment stands in front of a call or builtin that a trap's
+    # action can fire inside of (`_TRAP_CARRIERS`).
+    carried = False
     reads_input = False
     functions: dict[str | None, list[str]] = {}
     try:
@@ -4172,14 +4226,21 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             here = _directory_after(segment, here, cdpath, changed)
         elif _ran_another_command(segment):
             changed = True
-        words_run = _command_words(segment)[0]
-        if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[1:])):
+        words_run, _wrappers, assigned = _command_words(segment)
+        if assigned and words_run:
+            carried = (
+                carried or words_run[0] in _TRAP_CARRIERS or words_run[0] in functions
+            )
+        if words_run[:1] == ["trap"] and _runs_guarded(words_run, functions):
             trapped = True
         try:
-            exported = exported or _trap_changes_a_variable(words_run)
+            action, inner_words = _trap_action(words_run, functions)
+            exported = exported or _action_changes_a_variable(action, inner_words)
         except (_Unreadable, ValueError) as unreadable:
             print(f"Blocked: {unreadable}", file=sys.stderr)
             return 2
+        for step in filter(_changes_directory, action):
+            here = _directory_after(step, here, cdpath, changed)
         cleared = _clears_settings_env(segment, fed_shell)
         if cleared is not None:
             print(_cleared_refusal(cleared), file=sys.stderr)
@@ -4436,7 +4497,7 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             return 2
 
     try:
-        late, fed_shells, looped_shell, given = _late_or_fed(words, masked)
+        late, fed_shells, looped_shell, given, moves = _late_or_fed(words, masked)
     except (_Unreadable, ValueError) as unreadable:
         print(f"Blocked: {unreadable}", file=sys.stderr)
         return 2
@@ -4501,15 +4562,26 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
                 file=sys.stderr,
             )
             return 2
+    # A body or a trap written before a `cd` can run after it, outside the
+    # checkout, where the main loop above has read it as inside.
+    if (moves or trapped) and here is None:
+        print(
+            "Blocked: a function, loop or `trap` runs git, gh, python3 or ruff "
+            "later than it is written, and a `cd`, `pushd` or `popd` in this "
+            "string may leave the checkout first: `trap 'git diff -- x .env' "
+            "EXIT; cd /tmp` prints /tmp/.env. Run the two in separate calls.",
+            file=sys.stderr,
+        )
+        return 2
     # A trap body runs later, with whatever the shell holds by then, so a
     # change made after the `trap` reaches it too.
-    if trapped and changes:
+    if trapped and (changes or carried):
         print(
             "Blocked: a `trap` saves a command that runs git, gh, python3 or ruff "
             "later, and this string also exports, unsets or reassigns a variable "
             "that reaches it: `trap 'git diff' EXIT; export "
-            "GIT_EXTERNAL_DIFF=prog` runs prog when the shell exits. Run the two "
-            "in separate calls.",
+            "GIT_EXTERNAL_DIFF=prog` runs prog when the shell exits, and so does "
+            "`GIT_EXTERNAL_DIFF=prog exit`. Run the two in separate calls.",
             file=sys.stderr,
         )
         return 2

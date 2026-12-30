@@ -1370,6 +1370,23 @@ def test_a_variable_given_to_the_shell_that_runs_git_is_refused(
         "export GIT_EXTERNAL_DIFF=prog; bash <(echo 'git diff HEAD')",
         "trap 'git diff HEAD' EXIT; export GIT_EXTERNAL_DIFF=prog",
         "trap 'git diff HEAD' EXIT; set -a",
+        # A trap's action gets what stands in front of what it fires inside.
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog exit",
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog builtin exit",
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog command exit",
+        "trap 'git diff HEAD' RETURN; GIT_EXTERNAL_DIFF=prog source /dev/null",
+        "trap 'git diff HEAD' RETURN; GIT_EXTERNAL_DIFF=prog . /dev/null",
+        "trap 'git diff HEAD' ERR; GIT_EXTERNAL_DIFF=prog eval false",
+        "f() { exit; }; trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog f",
+        "f() { :; }; trap 'git diff HEAD' DEBUG; GIT_EXTERNAL_DIFF=prog f now",
+        # A harmless command with a variable does not clear an earlier one.
+        "trap 'git diff HEAD' EXIT; f() { :; }; GIT_EXTERNAL_DIFF=prog f; FOO=1 make",
+        # The action may run git through a function, defined before or after.
+        "g() { git diff HEAD~1 HEAD; }; trap g EXIT; GIT_EXTERNAL_DIFF=prog exit",
+        "trap g EXIT; g() { git diff HEAD~1 HEAD; }; GIT_EXTERNAL_DIFF=prog exit",
+        "g() { git diff HEAD; }; h() { g; }; trap h EXIT; GIT_EXTERNAL_DIFF=prog exit",
+        "g() { git diff HEAD; }; trap 'echo; g' EXIT; GIT_EXTERNAL_DIFF=prog exit",
+        "g() { git diff HEAD; }; trap 'export GIT_EXTERNAL_DIFF=prog; g' EXIT",
     ],
 )
 def test_an_export_reaches_git_in_any_shell_however_it_is_fed(command: str) -> None:
@@ -1510,6 +1527,30 @@ _FED = "export GIT_EXTERNAL_DIFF=prog; echo 'git diff HEAD' | "
         "echo 'git diff HEAD' | { true; GIT_EXTERNAL_DIFF=prog bash; }",
         "f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=prog; f",
         "for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=prog; done",
+        # bash also takes braces for the body of a `for` or `select`.
+        "for i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }",
+        "for i in 1 2\n{ git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }",
+        "for ((i=0;i<2;i++)) { git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }",
+        "select i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }",
+        # Such a loop inside a group or another loop closes only itself.
+        "{ for i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=prog; }; }",
+        "for j in 1 2; do git diff HEAD; for i in 1 2; { echo; }; "
+        "export GIT_EXTERNAL_DIFF=prog; done",
+        # After a `do`, braces are a group in the loop and do not end it.
+        "for i in 1 2; do { echo; }; git diff HEAD; "
+        "export GIT_EXTERNAL_DIFF=prog; done",
+        # The loop variable may be named `for`.
+        "for for in 1 2; do git diff HEAD; done >.env",
+        # A folder change written later than git, or made by a trap's action.
+        "trap 'git diff -- x .env' EXIT; cd /tmp",
+        "trap 'git diff -- x .env' EXIT; pushd /tmp",
+        "trap 'cd /tmp' DEBUG; git diff -- x .env",
+        "f() { git diff -- x .env; }; cd; f",
+        "for i in 1 2; do git diff -- x .env; cd; done",
+        "for i in 1 2; { git diff -- x .env; cd; }",
+        "g() { cd; }; for i in 1 2; do git diff -- x .env; g; done",
+        "for i in 1 2; do git diff -- x .env; eval cd; done",
+        "f() { git diff -- x .env; }; trap 'cd; f' EXIT; true",
         "for i in 1 2; do bash <<'EOF'\ngit diff HEAD\nEOF\n"
         "export GIT_EXTERNAL_DIFF=prog; done",
         "f() { bash <<'EOF'\ngit diff HEAD\nEOF\n}; export GIT_EXTERNAL_DIFF=prog; f",
@@ -1627,6 +1668,23 @@ def test_a_changed_setting_reaches_git_inside_a_command_string(
         "echo hi | bash -a",
         "git log --oneline | grep -a sh",
         "trap 'git status' EXIT; echo hi",
+        "trap 'git diff HEAD' EXIT; exit",
+        "trap 'git diff HEAD' EXIT; FOO=1 make",
+        "trap 'rm -f x' EXIT; FOO=1 exit",
+        "trap 'rm -f x' EXIT; cd /tmp",
+        "trap 'cd /tmp' EXIT; git log -1",
+        "trap 'cd /tmp' 0; git log -1",
+        "echo cd docs; git log -1",
+        "g() { git diff HEAD~1 HEAD; }; trap g EXIT; exit",
+        "g() { rm -f x; }; trap g EXIT; FOO=1 exit",
+        "g() { rm -f x; }; trap 'cd /tmp; g' EXIT; git log -1",
+        "for i in 1 2; do git log -1; eval true; done",
+        "f() { make; }; cd /tmp; f",
+        "for i in 1 2; do git log -1; done; cd",
+        "for i in 1 2; do make; cd; done",
+        "for i in 1 2; { echo; }; { git log -1; export FOO=1; }",
+        "for i in 1 2; { echo; }; git log -1; cd",
+        "for i in 1 2; { git log -1; }",
         # `.` is a folder behind a wrapper, not the builtin.
         "export LC_ALL=C; ls | xargs grep -rn foo .",
         "export FOO=1; ls | timeout 5 find . -name x",
@@ -6781,7 +6839,7 @@ def test_a_pipe_reaches_only_the_compound_it_feeds(
     """A shell in a group or function is fed by its own pipe and no other."""
 
     gate = _load_gate()
-    _late, shells, _looped, _given = gate._late_or_fed(*_lexed(gate, command))
+    _late, shells, _looped, _given, _moves = gate._late_or_fed(*_lexed(gate, command))
     assert [" ".join(segment) for segment, _twins in shells] == expected
 
 

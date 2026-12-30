@@ -491,12 +491,6 @@ mutant: fed is not None and (closed[1] or any((twin.startswith('<') for twin in 
 reason: equivalent; closed is always set where tail is, and this branch runs only when tail is not None
 
 file: .claude/hooks/gate-git-file-arguments.py
-line: 3926
-original: if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[1:])):
-mutant: if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[0:])):
-reason: equivalent; the extra word is `trap` itself, which holds no command line
-
-file: .claude/hooks/gate-git-file-arguments.py
 line: 4233
 original: checks[0] += 1
 mutant: checks[-1] += 1

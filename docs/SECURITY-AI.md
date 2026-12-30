@@ -149,7 +149,15 @@ supply-chain concern.
   c="$1"` is allowed, and with no such change the call is allowed. A `trap`
   action that exports, unsets or reassigns a variable counts as an export for
   any signal, such as `DEBUG` or `ERR`, unless the trap is for `EXIT` alone,
-  which runs last. A function defined twice is judged by both bodies.
+  which runs last, and calls no function that runs a guarded command. When a
+  `trap` saves a guarded command, or calls a function that runs one, a variable
+  written before `exit`, `source`, its dot form, `eval` or a function call
+  (`NAME=value exit`) is refused, since the action can run with it. A `cd`,
+  `pushd` or `popd` that may leave the checkout is refused when it can run before a guarded command
+  written earlier: in the same loop, or anywhere in a string where a `trap` or
+  a function runs one. A `trap` action that changes folder counts from the
+  `trap` on, and one for `EXIT` alone counts when it also calls a function that
+  runs a guarded command. A function defined twice is judged by both bodies.
   Two of git's allow rows write or read files through git itself. A start
   point after `git checkout -b NAME` makes git write that commit's files over
   the working tree, its copy of the settings file, the hooks and the test
