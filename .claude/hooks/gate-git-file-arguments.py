@@ -3673,18 +3673,26 @@ def _only_declares(segment: list[str]) -> bool:
     )
 
 
-def _trap_action(words: list[str]) -> tuple[list[list[str]], list[str]]:
+def _trap_action(
+    words: list[str], functions: dict[str | None, list[str]]
+) -> tuple[list[list[str]], list[str]]:
     """Return the segments, and inner words, a `trap` runs before a later git.
 
     An action for EXIT alone runs after every command of the string, so it
     changes nothing for them and comes back empty, as anything but a `trap`
-    does. An action that cannot be read raises, which the caller refuses.
+    does. One that calls a function that runs git is returned all the same:
+    `f() { git diff -- x .env; }; trap 'cd; f' EXIT` leaves the checkout
+    before that git. An action that cannot be read raises, which the caller
+    refuses.
     """
 
     operands = words[1:]
     if operands[:1] == ["--"]:
         operands = operands[1:]
-    if words[:1] != ["trap"] or not set(operands[1:]) - {"EXIT", "0"}:
+    if words[:1] != ["trap"]:
+        return [], []
+    called = _called_functions(["eval", *operands], functions)
+    if not _runs_guarded(called, functions) and not set(operands[1:]) - {"EXIT", "0"}:
         return [], []
     action = ["eval", operands[0]]
     segments, inner_words = _eval_segments([(action, action)])
@@ -3751,7 +3759,7 @@ def _late_or_fed(
         and any(
             _changes_directory(segment)
             for reached in _reached_bodies(body, functions)
-            for segment, _twins in _segments(reached, reached)
+            for segment, _twins in _eval_segments(_segments(reached, reached))[0]
         )
         for body, _masked in repeated
     )
@@ -4223,10 +4231,10 @@ def _decide(command: str, depth: int, checks: list[int]) -> int:
             carried = (
                 carried or words_run[0] in _TRAP_CARRIERS or words_run[0] in functions
             )
-        if words_run[:1] == ["trap"] and any(map(_command_strings, words_run[1:])):
+        if words_run[:1] == ["trap"] and _runs_guarded(words_run, functions):
             trapped = True
         try:
-            action, inner_words = _trap_action(words_run)
+            action, inner_words = _trap_action(words_run, functions)
             exported = exported or _action_changes_a_variable(action, inner_words)
         except (_Unreadable, ValueError) as unreadable:
             print(f"Blocked: {unreadable}", file=sys.stderr)
