@@ -1025,14 +1025,11 @@ class TestSetters:
         assert "aa-bb-cc" not in caplog.text
         assert mock_device.state.operating_mode == OperatingMode.HEAT
 
-    @pytest.mark.parametrize(
-        ("value", "should_succeed"),
-        [(0, True), (5, True), (-5, True)],
-    )
-    async def test_async_set_temperature_offset_range(
-        self, mock_device, mock_coordinator, value, should_succeed
+    @pytest.mark.parametrize("value", [0, 5, -5])
+    async def test_async_set_temperature_offset_applies_an_accepted_value(
+        self, mock_device, mock_coordinator, value
     ) -> None:
-        """Test async_set_temperature_offset value range validation."""
+        """An accepted offset is stored. The number entity limits the range, not this."""
 
         with patch.object(
             mock_coordinator.client, "_async_invoke_setter"
@@ -1043,23 +1040,15 @@ class TestSetters:
                 mock_device, value
             )
 
-            if should_succeed:
-                mock_async_invoke_setter.assert_called_once()
-                assert response.error is None
-                assert mock_device.state.temp_offset == value
-            else:
-                mock_async_invoke_setter.assert_not_called()
-                assert response.error is not None
-                assert "must be between" in response.error
+            mock_async_invoke_setter.assert_called_once()
+            assert response.error is None
+            assert mock_device.state.temp_offset == value
 
-    @pytest.mark.parametrize(
-        ("value", "should_succeed"),
-        [(0, True), (25, True), (-25, True)],
-    )
-    async def test_async_set_humidity_offset_range(
-        self, mock_device, mock_coordinator, value, should_succeed
+    @pytest.mark.parametrize("value", [0, 25, -25])
+    async def test_async_set_humidity_offset_applies_an_accepted_value(
+        self, mock_device, mock_coordinator, value
     ) -> None:
-        """Test async_set_humidity_offset value range validation."""
+        """An accepted offset is stored. The number entity limits the range, not this."""
 
         with patch.object(
             mock_coordinator.client, "_async_invoke_setter"
@@ -1070,14 +1059,9 @@ class TestSetters:
                 mock_device, value
             )
 
-            if should_succeed:
-                mock_async_invoke_setter.assert_called_once()
-                assert response.error is None
-                assert mock_device.state.humidity_offset == value
-            else:
-                mock_async_invoke_setter.assert_not_called()
-                assert response.error is not None
-                assert "must be between" in response.error
+            mock_async_invoke_setter.assert_called_once()
+            assert response.error is None
+            assert mock_device.state.humidity_offset == value
 
 
 class TestWaitForDevices:
