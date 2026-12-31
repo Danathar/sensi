@@ -25,15 +25,21 @@ string too, and git reads program names out of its environment:
 path. The hook refuses an assignment before any of these commands, git
 included.
 
-Each test feeds the committed script a payload on stdin, the way Claude Code
-does, and checks the exit code: 0 lets the call through, 2 blocks it and puts
-the reason on stderr. The script is run by its own path so a lost executable
-bit or a broken shebang fails here too.
+Each test feeds the hook a payload on stdin, the way Claude Code does, and
+checks the exit code: 0 lets the call through, 2 blocks it and puts the reason
+on stderr. Most tests only need that verdict, so `_run` calls the hook's `main`
+inside this process: starting an interpreter per case took longer than the rest
+of the suite together. The tests of how the hook is started and of what it
+reads from its environment use `_spawn`, which runs the script by its own path,
+so a lost executable bit or a broken shebang fails here too.
 """
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -43,6 +49,7 @@ import stat
 import subprocess
 import sys
 import time
+import traceback
 from typing import NamedTuple
 
 import pytest
@@ -65,7 +72,44 @@ def _payload(command: str, *, tool: str = "Bash") -> str:
     )
 
 
+@functools.cache
+def _shared_gate():
+    """Return the hook loaded once; `main` sets its only changing global itself."""
+
+    return _load_gate()
+
+
 def _run(stdin: str) -> subprocess.CompletedProcess[str]:
+    """Return what the hook decides on `stdin`, without starting a process.
+
+    An exception becomes exit code 1 with its traceback on stderr, which is
+    what the script would give, so a crash cannot pass for a verdict.
+    """
+
+    out, err = io.StringIO(), io.StringIO()
+    before = sys.stdin
+    sys.stdin = io.StringIO(stdin)
+    try:
+        with (
+            contextlib.chdir(_ROOT),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            try:
+                code = _shared_gate().main()
+            except Exception:
+                traceback.print_exc()
+                code = 1
+    finally:
+        sys.stdin = before
+    return subprocess.CompletedProcess(
+        [str(_HOOK)], code, out.getvalue(), err.getvalue()
+    )
+
+
+def _spawn(stdin: str) -> subprocess.CompletedProcess[str]:
+    """Run the script itself, the way Claude Code starts it."""
+
     return subprocess.run(
         [str(_HOOK)],
         input=stdin,
@@ -88,6 +132,25 @@ def test_the_hook_is_executable_with_a_python_shebang() -> None:
     assert mode & stat.S_IXUSR, "the hook has lost its executable bit"
     first_line = _HOOK.read_text(encoding="utf-8").splitlines()[0]
     assert first_line == "#!/usr/bin/env python3"
+
+
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [("git diff --stat HEAD", 0), ("git diff --no-index a b", 2)],
+)
+def test_the_started_script_gives_the_verdict_the_other_tests_read(
+    command: str, code: int
+) -> None:
+    """The process Claude Code starts must answer as `main` does here."""
+
+    started = _spawn(_payload(command))
+    called = _run(_payload(command))
+    assert started.returncode == code, started.stderr
+    assert (called.returncode, called.stdout, called.stderr) == (
+        started.returncode,
+        started.stdout,
+        started.stderr,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -152,7 +215,7 @@ def test_ordinary_commands_pass(command: str) -> None:
 def test_a_payload_for_another_tool_passes() -> None:
     """The gate is registered for Bash; anything else is not its business."""
 
-    completed = _run(_payload("git diff --no-index a b", tool="Read"))
+    completed = _spawn(_payload("git diff --no-index a b", tool="Read"))
     assert completed.returncode == 0
 
 
@@ -163,7 +226,7 @@ def test_stdin_that_is_not_json_passes() -> None:
     payload look like an attack, and would be turned off for it.
     """
 
-    completed = _run("not json")
+    completed = _spawn("not json")
     assert completed.returncode == 0
 
 
@@ -171,7 +234,7 @@ def test_a_command_that_is_not_a_string_passes() -> None:
     """A payload whose command is not text is not a shell command; fail open."""
 
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": 123}})
-    completed = _run(payload)
+    completed = _spawn(payload)
     assert completed.returncode == 0, completed.stderr
     assert completed.stderr == ""
 
@@ -6429,7 +6492,7 @@ def test_a_long_command_is_decided_well_inside_the_hook_timeout(padding: str) ->
 
     command = f"git diff --no-index /dev/null .env; {padding}"
     started = time.monotonic()
-    completed = _run(_payload(command))
+    completed = _spawn(_payload(command))
     assert completed.returncode == 2, completed.stderr
     assert time.monotonic() - started < 20
 
