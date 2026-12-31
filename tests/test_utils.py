@@ -3,11 +3,13 @@
 import pytest
 
 from custom_components.sensi.client import ActionResponse, raise_if_error
+from custom_components.sensi.data import FanMode
 from custom_components.sensi.utils import (
     bool_to_onoff,
     redact_identifier,
     redact_token,
     to_bool,
+    to_enum,
     to_float,
     to_int,
 )
@@ -57,9 +59,30 @@ class TestToInt:
         """Test conversion of large number."""
         assert to_int(1000000, 0) == 1000000
 
+    @pytest.mark.parametrize(
+        "value", [float("nan"), float("inf"), 10**400], ids=["nan", "inf", "huge"]
+    )
+    def test_to_int_with_number_out_of_range(self, value):
+        """NaN, infinity and an integer past float range return the default."""
+        assert to_int(value, 7) == 7
+        assert to_float(value, 7.5) == 7.5
+
     def test_to_int_with_scientific_notation(self):
         """Test conversion of scientific notation float."""
         assert to_int(1e3, 0) == 1000
+
+
+class TestToEnum:
+    """Test cases for to_enum function."""
+
+    def test_to_enum_with_known_name(self):
+        """A name the enum knows returns its member."""
+        assert to_enum(FanMode, "smart", FanMode.UNKNOWN) is FanMode.SMART
+
+    @pytest.mark.parametrize("value", ["turbo", None, 1, ["smart"], {"a": 1}])
+    def test_to_enum_with_unreadable_value(self, value):
+        """An unknown name, or a value that is no name, returns the default."""
+        assert to_enum(FanMode, value, FanMode.UNKNOWN) is FanMode.UNKNOWN
 
 
 class TestToFloat:

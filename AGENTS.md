@@ -173,7 +173,7 @@ custom_components/sensi/
   entity.py        shared base entity
   const.py         constants; LOGGER lives here
   event.py         dataclasses for the socket.io event payloads
-  utils.py         to_bool / to_int / to_float / bool_to_onoff / redact_token / redact_identifier
+  utils.py         to_bool / to_int / to_float / to_str / to_enum / to_dict / bool_to_onoff / redact_token / redact_identifier
   climate.py binary_sensor.py number.py sensor.py switch.py   platforms
 
 tests/             one test module per source module

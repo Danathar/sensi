@@ -1,22 +1,49 @@
 """Utils for Sensi integration."""
 
+from enum import StrEnum
+import math
+
 from homeassistant.helpers.typing import StateType
+from homeassistant.util.enum import try_parse_enum
 
 
 def to_int(value: StateType, default: int | None) -> int | None:
     """Convert a value to an integer, or return the default if not possible."""
-    if isinstance(value, (int, float)):
-        return int(value)
-
-    return default
+    number = to_float(value, None)
+    return default if number is None else int(value)
 
 
 def to_float(value: StateType, default: float | None) -> float | None:
-    """Convert a value to a float, or return the default if not possible."""
-    if isinstance(value, (int, float)):
-        return float(value)
+    """Convert a value to a float, or return the default if not possible.
 
-    return default
+    NaN and infinity count as not possible. The JSON decoder accepts both
+    (`NaN`, `1e999`), and either one raises later, in `int()` or in a date.
+    """
+    if not isinstance(value, (int, float)):
+        return default
+
+    try:
+        number = float(value)
+    except OverflowError:  # An integer too large for a float.
+        return default
+
+    return number if math.isfinite(number) else default
+
+
+def to_str(value: any) -> str:
+    """Return the value if it is a string, otherwise an empty one."""
+    return value if isinstance(value, str) else ""
+
+
+def to_enum[EnumT: StrEnum](
+    enum_type: type[EnumT], value: any, default: EnumT
+) -> EnumT:
+    """Convert a value to an enum member, or return the default if not possible.
+
+    `try_parse_enum` handles an unknown value but raises TypeError on a list or
+    an object, which cannot be looked up.
+    """
+    return try_parse_enum(enum_type, to_str(value)) or default
 
 
 def to_dict(value: any) -> dict:
