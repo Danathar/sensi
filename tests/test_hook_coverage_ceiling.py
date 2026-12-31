@@ -2,15 +2,14 @@
 
 `.claude/hooks/gate-git-file-arguments.py` is the PreToolUse hook that keeps
 allow-listed commands from reading or writing files the deny list withholds.
-The coverage gate measures `custom_components/sensi` only, and the hook's
-tests run it as a subprocess the way Claude Code does, so a new refusal rule
-could ship with no test reaching it and every check would stay green.
+The coverage gate measures `custom_components/sensi` only, so a new refusal
+rule could ship with no test reaching it and every check would stay green.
 
 This test runs the hook's tests again under coverage, following the hook into
-its subprocesses, and fails when more of its statements go unreached than
-`_UNREACHED_CEILING` allows. The ceiling is the count on the day it was set;
-lower it whenever a test reaches one more line. The badge and the coverage
-gate's total stay about the integration alone.
+the subprocesses some of them start, and fails when more of its statements go
+unreached than `_UNREACHED_CEILING` allows. The ceiling is the count on the day
+it was set; lower it whenever a test reaches one more line. The badge and the
+coverage gate's total stay about the integration alone.
 """
 
 from __future__ import annotations
@@ -57,8 +56,8 @@ def test_the_hook_stays_under_its_unreached_ceiling(tmp_path: Path) -> None:
         f"source = {_HOOK.parent}\n"
         "branch = true\n"
         "parallel = true\n"
-        # Start coverage in every Python subprocess, which is how the tests
-        # run the hook.
+        # Start coverage in every Python subprocess too: some tests run the
+        # hook as Claude Code does.
         "patch = subprocess\n"
         f"data_file = {data_file}\n",
         encoding="utf-8",
