@@ -1,18 +1,25 @@
 """Data models for Sensi thermostats."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Self
 
 from homeassistant.components.climate import HVACMode
 from homeassistant.const import UnitOfTemperature
 from homeassistant.util import dt as dt_util
-from homeassistant.util.enum import try_parse_enum
 
 from .capabilities import Capabilities
 from .const import DEFAULT_MIN_HUMIDITY, LOGGER
-from .utils import redact_identifier, to_bool, to_dict, to_float, to_int
+from .utils import (
+    redact_identifier,
+    to_bool,
+    to_dict,
+    to_enum,
+    to_float,
+    to_int,
+    to_str,
+)
 
 # Refresh the access token this many seconds before its real expiry so the
 # socket.io namespace handshake is never presented a token that expires
@@ -194,9 +201,8 @@ class Humidity:
         # "dehumidification":{"target_percent":40,"enabled":"off","mode":"overcooling"}
         self.target_percent = to_int(data.get("target_percent"), DEFAULT_MIN_HUMIDITY)
         self.enabled = to_bool(data.get("enabled"))
-        self.mode = (
-            try_parse_enum(DehumidificationMode, data.get("mode"))
-            or DehumidificationMode.UNKNOWN
+        self.mode = to_enum(
+            DehumidificationMode, data.get("mode"), DehumidificationMode.UNKNOWN
         )
 
     def __repr__(self):
@@ -216,9 +222,8 @@ class HumidityControl:
         # {'humidification': {'target_percent': 5, 'enabled': 'off', 'mode': 'humidifier'}, 'dehumidification': {'target_percent': 40, 'enabled': 'off', 'mode': 'overcooling'}, 'status': 'none'}
         self.humidification = Humidity(data.get("humidification", {}))
         self.dehumidification = Humidity(data.get("dehumidification", {}))
-        self.status = (
-            try_parse_enum(HumidityControlStatus, data.get("status"))
-            or HumidityControlStatus.NONE
+        self.status = to_enum(
+            HumidityControlStatus, data.get("status"), HumidityControlStatus.NONE
         )
 
 
@@ -264,25 +269,24 @@ class State:
         )  # Demand status contains runtime power/demand values for HVAC
 
         self.display_humidity = to_bool(data.get("display_humidity"))
-        # `or ""`, not a default: these two are .lower()-ed below and in
-        # is_online, so a present-but-null value raises there rather than here
+        # to_str, not a default: these two are .lower()-ed below and in
+        # is_online, so a null or a number raises there rather than here
         # - is_online from every entity's `available`, on every state write.
-        self.display_scale = data.get("display_scale") or ""
+        self.display_scale = to_str(data.get("display_scale"))
         self.display_temp = to_float(data.get("display_temp"), None)
         self.display_time = to_bool(data.get("display_time"))
-        self.fan_mode = try_parse_enum(FanMode, data.get("fan_mode")) or FanMode.UNKNOWN
+        self.fan_mode = to_enum(FanMode, data.get("fan_mode"), FanMode.UNKNOWN)
         # No default, for the same reason as cool_min_temp.
         self.heat_max_temp = to_int(data.get("heat_max_temp"), None)
         self.humidity = to_int(data.get("humidity"), None)
         self.humidity_control = HumidityControl(data.get("humidity_control", {}))
         self.humidity_offset = to_int(data.get("humidity_offset"), 0)
         self.keypad_lockout = to_bool(data.get("keypad_lockout"))
-        self.operating_mode = (
-            try_parse_enum(OperatingMode, data.get("operating_mode"))
-            or OperatingMode.UNKNOWN
+        self.operating_mode = to_enum(
+            OperatingMode, data.get("operating_mode"), OperatingMode.UNKNOWN
         )
         self.power_status = data.get("power_status", "")
-        self.status = data.get("status") or ""
+        self.status = to_str(data.get("status"))
         self.temp_offset = to_int(data.get("temp_offset"), 0)
         self.wifi_connection_quality = to_int(data.get("wifi_connection_quality"), None)
 
@@ -443,6 +447,22 @@ class ActiveSavingsEventState(StrEnum):
     UNKNOWN = "unknown"
 
 
+def _to_local_datetime(value: any) -> datetime | None:
+    """Convert epoch seconds to a local datetime, or None if not possible.
+
+    A number can still be no date: one in milliseconds lands past year 9999,
+    and `fromtimestamp` raises on it.
+    """
+    timestamp = to_float(value, None)
+    if timestamp is None:
+        return None
+
+    try:
+        return dt_util.as_local(datetime.fromtimestamp(timestamp, tz=UTC))
+    except ValueError, OverflowError, OSError:
+        return None
+
+
 class DemandResponse:
     """Representation of the event saving DemandResponse model."""
 
@@ -461,9 +481,10 @@ class DemandResponse:
         data = to_dict(data)
 
         self.event_id = data.get("event_id")
-        self.event_status = (
-            try_parse_enum(DemandResponseEventStatus, data.get("event_status"))
-            or DemandResponseEventStatus.UNKNOWN
+        self.event_status = to_enum(
+            DemandResponseEventStatus,
+            data.get("event_status"),
+            DemandResponseEventStatus.UNKNOWN,
         )  # initialize as UNKNOWN till data refresh
         # to_int rather than int(): dict.get's default only applies when the key
         # is absent, so a present-but-null field reaches int() as None and
@@ -473,20 +494,10 @@ class DemandResponse:
         self.pre_gap = to_int(data.get("pre_gap"), 0)
         self.notification_time = to_int(data.get("notification_time"), 0)
 
-        # to_float for the same reason, one step further: these were already
-        # guarded against None, but fromtimestamp raises on any non-numeric
-        # value, which would lose the state event just as the nulls above did.
-        # A field this class cannot read is left unset, matching how every other
-        # field in this file degrades.
-        end_time = to_float(data.get("end_time"), None)
-        if end_time is not None:
-            self.end_time = dt_util.as_local(datetime.fromtimestamp(end_time, tz=UTC))
-
-        start_time = to_float(data.get("start_time"), None)
-        if start_time is not None:
-            self.start_time = dt_util.as_local(
-                datetime.fromtimestamp(start_time, tz=UTC)
-            )
+        # A time this class cannot read is left unset, for the same reason,
+        # matching how every other field in this file degrades.
+        self.end_time = _to_local_datetime(data.get("end_time"))
+        self.start_time = _to_local_datetime(data.get("start_time"))
 
     def get_active_savings_event_state(
         self,
@@ -512,19 +523,20 @@ class DemandResponse:
         if opt_out and current_instant < self.end_time.timestamp():
             return (ActiveSavingsEventState.OPTOUT, None, None)
 
-        start_time_pre_duration = self.start_time - timedelta(minutes=self.pre_duration)
-        start_time_pre_duration_gap = start_time_pre_duration - timedelta(
-            minutes=self.pre_gap
+        # Plain seconds, not datetimes: a duration too long for a timedelta
+        # would raise here, on every state write of the sensor.
+        start_time_pre_duration_gap = (
+            self.start_time.timestamp() - self.pre_duration * 60.0 - self.pre_gap * 60.0
         )
 
         if current_instant > self.end_time.timestamp():
             return (ActiveSavingsEventState.NONE, None, None)
 
-        if current_instant < start_time_pre_duration_gap.timestamp():
+        if current_instant < start_time_pre_duration_gap:
             start_time_adjusted_for_notification = (
-                start_time_pre_duration_gap - timedelta(minutes=self.notification_time)
+                start_time_pre_duration_gap - self.notification_time * 60.0
             )
-            if current_instant <= start_time_adjusted_for_notification.timestamp():
+            if current_instant <= start_time_adjusted_for_notification:
                 return (ActiveSavingsEventState.NONE, None, None)
 
             return (

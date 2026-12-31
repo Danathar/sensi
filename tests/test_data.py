@@ -1,7 +1,10 @@
 """Tests for Sensi data component."""
 
+import copy
 from datetime import datetime
+import json
 import logging
+from pathlib import Path
 import time
 
 import pytest
@@ -248,6 +251,17 @@ class TestDemandResponse:
         the nulls above did.
         """
         demand_response = DemandResponse({"event_status": "started", field: "soon"})
+
+        assert getattr(demand_response, field) is None
+
+    @pytest.mark.parametrize("field", ["start_time", "end_time"])
+    @pytest.mark.parametrize("value", [1_700_000_000_000, 1e20, float("nan")])
+    def test_demand_response_out_of_range_timestamp_is_left_unset(self, field, value):
+        """A number that is no date leaves the field unset instead of raising.
+
+        1_700_000_000_000 is an ordinary time sent in milliseconds.
+        """
+        demand_response = DemandResponse({"event_status": "started", field: value})
 
         assert getattr(demand_response, field) is None
 
@@ -890,3 +904,79 @@ class TestDeviceIdentifiersStayOutOfTheLog:
         assert "TESTSERIAL0001" not in caplog.text
         assert "001122334455" not in caplog.text
         assert "1FTEST-MODEL" in caplog.text
+
+
+UNREADABLE_VALUES = [
+    None,
+    "soon",
+    True,
+    -1,
+    1.5,
+    1_700_000_000_000,
+    1e20,
+    10**400,
+    float("inf"),
+    float("nan"),
+    [],
+    ["x"],
+    {},
+    {"a": 1},
+]
+
+
+def _payload_fields(node: dict, path: tuple[str, ...] = ()):
+    """Yield the path of every key in a payload, containers included."""
+    for key, value in node.items():
+        yield (*path, key)
+        if isinstance(value, dict):
+            yield from _payload_fields(value, (*path, key))
+
+
+@pytest.mark.parametrize("value", UNREADABLE_VALUES, ids=lambda value: str(value)[:16])
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "sample.json",
+        "sample_with_humidification.json",
+        "sample_with_nulls.json",
+    ],
+)
+def test_no_unreadable_field_makes_a_payload_unusable(fixture, value) -> None:
+    """One field the parser cannot read costs that field, never the thermostat.
+
+    An exception while parsing drops the whole state update, and one in
+    `is_online` or the savings-event state raises on every entity update. So
+    this puts each unreadable value in each field of the captured payloads,
+    which also covers a field added to them later.
+    """
+    payload = json.loads((Path(__file__).parent / fixture).read_text("utf-8"))
+    payload["state"]["demand_response"] = {
+        "event_id": "event-123",
+        "event_status": "started",
+        "pre_duration": 30,
+        "pre_gap": 10,
+        "notification_time": 5,
+        "start_time": 1_700_000_000,
+        "end_time": 1_700_003_600,
+    }
+    failures = []
+
+    for path in _payload_fields(payload):
+        if path == ("icd_id",):
+            continue  # Not a reading: the client looks the device up by it.
+
+        changed = copy.deepcopy(payload)
+        parent = changed
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = value
+
+        try:
+            _, device = SensiDevice.create(changed)
+            _ = device.state.is_online
+            if device.state.demand_response:
+                device.state.demand_response.get_active_savings_event_state()
+        except Exception as err:  # noqa: BLE001
+            failures.append(f"{'.'.join(path)}: {err!r}")
+
+    assert not failures
