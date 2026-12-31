@@ -103,6 +103,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements_component.txt
           pip install --upgrade pytest-homeassistant-custom-component pytest-cov
+          # The newest harness can trail Home Assistant by months, and it pins
+          # one release exactly, so move Home Assistant past that pin. pip
+          # reports the conflict and carries on.
+          pip install --upgrade homeassistant
           pip install "$(grep -E '^ruff==' requirements_test.txt)"
           pip install "$(grep -E '^habluetooth==' requirements_test.txt)"
 

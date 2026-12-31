@@ -752,6 +752,39 @@ def test_the_latest_leg_holds_habluetooth_at_the_repository_pin_after_the_upgrad
     assert calls.index(["pip", "install", pin]) > calls.index(upgrade)
 
 
+def test_the_latest_leg_moves_home_assistant_past_the_harness_pin(
+    tmp_path: Path, stubs: Path, workspace: Path
+) -> None:
+    """The newest harness pins one Home Assistant and can trail it by months.
+
+    Upgrading the harness alone then tests an old release, so Home Assistant is
+    upgraded by name afterwards, and before the habluetooth pin so that pin
+    still wins.
+    """
+
+    (pin,) = [
+        line
+        for line in _TEST_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("habluetooth==")
+    ]
+
+    result = _run(*_LATEST_INSTALL, tmp_path=tmp_path, stubs=stubs, workspace=workspace)
+
+    assert result.returncode == 0, result.stderr
+    calls = result.calls_to("pip")
+    harness = calls.index(
+        [
+            "pip",
+            "install",
+            "--upgrade",
+            "pytest-homeassistant-custom-component",
+            "pytest-cov",
+        ]
+    )
+    newest = calls.index(["pip", "install", "--upgrade", "homeassistant"])
+    assert harness < newest < calls.index(["pip", "install", pin])
+
+
 def test_the_latest_record_step_writes_only_to_the_job_summary(
     tmp_path: Path, stubs: Path, workspace: Path
 ) -> None:
