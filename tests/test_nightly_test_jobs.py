@@ -57,6 +57,7 @@ _PINNED_TUNER = ("pinned", "Propose a gate adjustment")
 _LATEST_INSTALL = ("latest", "Install the newest test harness")
 _LATEST_RECORD = ("latest", "Record resolved versions")
 _LATEST_TESTS = ("latest", "Tests")
+_LATEST_NEWEST = ("latest", "Import under the newest Home Assistant")
 
 # The report job's shell is covered by test_nightly_workflow.py; this file
 # owns the two test legs. Listing them here is what makes
@@ -72,6 +73,7 @@ _SHELL_STEPS = (
     _LATEST_INSTALL,
     _LATEST_RECORD,
     _LATEST_TESTS,
+    _LATEST_NEWEST,
 )
 
 # A plausible `pip list --format=freeze` listing for the pinned leg. The
@@ -330,6 +332,7 @@ def _run(
         "STUB_LOG": str(log_file),
         "STUB_FAIL": fail,
         "GITHUB_STEP_SUMMARY": str(summary_file),
+        "RUNNER_TEMP": str(tmp_path),
     }
     for tool, text in (stdout or {}).items():
         environment[f"STUB_STDOUT_{tool.upper()}"] = text
@@ -752,37 +755,126 @@ def test_the_latest_leg_holds_habluetooth_at_the_repository_pin_after_the_upgrad
     assert calls.index(["pip", "install", pin]) > calls.index(upgrade)
 
 
-def test_the_latest_leg_moves_home_assistant_past_the_harness_pin(
+def test_the_latest_leg_leaves_the_harness_home_assistant_alone(
     tmp_path: Path, stubs: Path, workspace: Path
 ) -> None:
-    """The newest harness pins one Home Assistant and can trail it by months.
+    """The harness cannot load under a release other than the one it pins.
 
-    Upgrading the harness alone then tests an old release, so Home Assistant is
-    upgraded by name afterwards, and before the habluetooth pin so that pin
-    still wins.
+    Upgrading Home Assistant beside it makes pytest crash while loading
+    plugins, so the newest release is checked in a venv of its own.
     """
-
-    (pin,) = [
-        line
-        for line in _TEST_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
-        if line.startswith("habluetooth==")
-    ]
 
     result = _run(*_LATEST_INSTALL, tmp_path=tmp_path, stubs=stubs, workspace=workspace)
 
     assert result.returncode == 0, result.stderr
-    calls = result.calls_to("pip")
-    harness = calls.index(
-        [
-            "pip",
-            "install",
-            "--upgrade",
-            "pytest-homeassistant-custom-component",
-            "pytest-cov",
-        ]
+    assert not any("homeassistant" in call for call in result.calls_to("pip"))
+
+
+# Stands in for `python -m venv DIR`: the venv it makes holds a recording `pip`
+# and a `python` that records `-m` calls and really runs the program on stdin.
+_VENV_MAKER_STUB = """#!{interpreter}
+import json, os, pathlib, sys
+
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(["python", *sys.argv[1:]]) + "\\n")
+bin_dir = pathlib.Path(sys.argv[3]) / "bin"
+bin_dir.mkdir(parents=True)
+for tool in ("python", "pip"):
+    stub = bin_dir / tool
+    stub.write_text(
+        "#!{interpreter}\\n"
+        "import json, os, sys\\n"
+        f"arguments = ['venv-{{tool}}', *sys.argv[1:]]\\n"
+        "with open(os.environ['STUB_LOG'], 'a') as log:\\n"
+        "    log.write(json.dumps(arguments) + '\\\\n')\\n"
+        "if sys.argv[1:] == ['-']:\\n"
+        "    os.execv(sys.executable, [sys.executable, '-'])\\n"
+        "sys.stdout.write(os.environ.get('STUB_STDOUT_PIP', ''))\\n"
     )
-    newest = calls.index(["pip", "install", "--upgrade", "homeassistant"])
-    assert harness < newest < calls.index(["pip", "install", pin])
+    stub.chmod(0o755)
+"""
+
+
+def _run_newest(tmp_path: Path, stubs: Path, workspace: Path) -> StepResult:
+    """Run the newest-Home-Assistant step with a stand-in venv."""
+
+    (stubs / "python").write_text(
+        _VENV_MAKER_STUB.format(interpreter=sys.executable), encoding="utf-8"
+    )
+    return _run(
+        *_LATEST_NEWEST,
+        tmp_path=tmp_path,
+        stubs=stubs,
+        workspace=workspace,
+        stdout={"pip": _FREEZE_LISTING},
+    )
+
+
+def _fake_integration(workspace: Path, platform: str) -> None:
+    """Write a two-module integration whose platform holds `platform`."""
+
+    package = workspace / "custom_components" / "sensi"
+    package.mkdir(parents=True)
+    (workspace / "custom_components" / "__init__.py").write_text("")
+    (package / "__init__.py").write_text("")
+    (package / "climate.py").write_text(platform)
+
+
+def test_the_newest_step_installs_and_records_the_newest_home_assistant(
+    tmp_path: Path, stubs: Path, workspace: Path
+) -> None:
+    """A venv of its own, an unversioned install, and the release in the summary."""
+
+    _fake_integration(workspace, "")
+
+    result = _run_newest(tmp_path, stubs, workspace)
+
+    assert result.returncode == 0, result.stderr
+    venv = str(tmp_path / "newest-homeassistant")
+    assert result.only_call_to("python") == ["python", "-m", "venv", venv]
+    assert [
+        "venv-pip",
+        "install",
+        "--upgrade",
+        "homeassistant",
+        "-r",
+        "requirements_component.txt",
+    ] in result.calls_to("venv-pip")
+    assert result.calls_to("pip") == []
+    assert "homeassistant==2026.9.1" in result.summary.splitlines()
+    assert "Imported 2 modules" in result.stdout
+
+
+def test_the_newest_step_fails_when_a_module_no_longer_imports(
+    tmp_path: Path, stubs: Path, workspace: Path
+) -> None:
+    """A platform module counts too, and the release is still recorded."""
+
+    _fake_integration(workspace, "from os import removed_by_home_assistant\n")
+
+    result = _run_newest(tmp_path, stubs, workspace)
+
+    assert result.returncode != 0
+    assert "removed_by_home_assistant" in result.stderr
+    assert "homeassistant==2026.9.1" in result.summary
+
+
+def test_the_newest_step_imports_every_committed_module(
+    tmp_path: Path, stubs: Path
+) -> None:
+    """The real program over the real tree, under the pinned Home Assistant."""
+
+    result = _run_newest(tmp_path, stubs, _ROOT)
+
+    assert result.returncode == 0, result.stderr
+    modules = list((_ROOT / "custom_components" / "sensi").glob("*.py"))
+    assert f"Imported {len(modules)} modules" in result.stdout
+
+
+def test_the_newest_step_runs_even_when_the_tests_failed() -> None:
+    """The two checks answer different questions."""
+
+    assert _step(*_LATEST_NEWEST)["if"] == "always()"
 
 
 def test_the_latest_record_step_writes_only_to_the_job_summary(
@@ -856,20 +948,26 @@ def test_the_latest_leg_runs_the_suite_without_measuring_coverage(
     assert result.only_call_to("pytest") == ["pytest", "-q", "-ra"]
 
 
-def test_the_latest_result_the_report_job_reads_is_this_steps_outcome() -> None:
-    """The job output names the step id that runs the suite.
+def test_the_latest_result_the_report_job_reads_covers_both_checks() -> None:
+    """The job output is a success only when the suite and the imports passed.
 
     `test_nightly_workflow.py` asserts the report side of this contract - that
     `LATEST` is `needs.latest.outputs.result` rather than the job result,
     which `continue-on-error` pins to success. This is the producing side: the
-    output has to name the id of the step whose failure the notice is about.
+    output has to name the ids of the steps whose failure the notice is about.
+    A passing import check hands on the suite's outcome; anything else hands on
+    its own.
     """
 
     latest = _workflow()["jobs"]["latest"]
-    step = _step(*_LATEST_TESTS)
-
-    assert step["id"] == "run"
-    assert latest["outputs"] == {"result": "${{ steps.run.outcome }}"}
+    assert _step(*_LATEST_TESTS)["id"] == "run"
+    assert _step(*_LATEST_NEWEST)["id"] == "newest"
+    assert latest["outputs"] == {
+        "result": (
+            "${{ steps.newest.outcome == 'success' && steps.run.outcome "
+            "|| steps.newest.outcome }}"
+        )
+    }
 
 
 def test_every_run_body_in_the_two_test_legs_is_executed_here() -> None:
