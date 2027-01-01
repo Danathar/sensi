@@ -258,7 +258,7 @@ python3 scripts/check_requirements_sync.py  # manifest vs requirements_component
 
 The repository also ships a devcontainer, which installs all of that for you; the site comes up on `localhost:9123` with the user `test`/`test`.
 
-CI enforces the same checks on every pull request: the pytest suite (`ci.yml`), a line-coverage floor of 93% (`coverage-gate.yml`), and `ruff` + hassfest + HACS + requirements sync (`validate.yml`). A nightly run repeats `ruff`, requirements sync and the pytest suite against the pinned Home Assistant (not hassfest, HACS or the coverage floor), and runs the suite alone against the *latest* release as advance warning.
+CI enforces the same checks on every pull request: the pytest suite (`ci.yml`), a line-coverage floor of 93% (`coverage-gate.yml`), and `ruff` + hassfest + HACS + requirements sync (`validate.yml`). A nightly run repeats `ruff`, requirements sync and the pytest suite against the pinned Home Assistant (not hassfest, HACS or the coverage floor), and runs the suite alone against the newest test harness, plus an import of every module under the *latest* release, as advance warning.
 
 Further reading in [docs/](docs/): [quality.md](docs/quality.md), [metrics/](docs/metrics/README.md), [review-rubric.md](docs/review-rubric.md), [risk-tiers.md](docs/risk-tiers.md), and [SECURITY-AI.md](docs/SECURITY-AI.md) for how agent-assisted changes are handled.
 
@@ -333,7 +333,7 @@ Hive is the *only* autonomous path into this repository. A second one used to ex
 
 This is a fork of a reverse-engineered integration talking to an undocumented backend that Emerson can change without notice, maintained by one person in their spare time. Those are exactly the conditions under which projects rot quietly: the failure mode is not a dramatic break, it is a thermostat that stops reporting correctly six months from now while nobody is looking.
 
-Continuous review pushes against that. The [nightly run](.github/workflows/nightly.yml) exercises the suite against the *latest* Home Assistant release as well as the pinned one, so a breaking core change shows up as a failed nightly rather than as your integration failing to load after an update.
+Continuous review pushes against that. The [nightly run](.github/workflows/nightly.yml) runs the suite against the newest test harness as well as the pinned one, and imports the integration under the *latest* Home Assistant release, so a breaking core change such as a removed import shows up as a failed nightly rather than as your integration failing to load after an update.
 
 ### How it compounds
 

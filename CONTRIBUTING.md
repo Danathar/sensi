@@ -50,7 +50,7 @@ CI runs the same things:
 | `.github/workflows/coverage-gate.yml` | line coverage stays at or above the threshold |
 | `.github/workflows/validate.yml` | `ruff`, hassfest, HACS, and requirements sync |
 | `.github/workflows/labeler.yml` | applies path, risk-tier and size labels |
-| `.github/workflows/nightly.yml` | `ruff`, requirements sync and the pytest suite nightly against the pinned Home Assistant (not hassfest, HACS or the coverage floor), plus the suite alone against the *latest* Home Assistant as advance warning |
+| `.github/workflows/nightly.yml` | `ruff`, requirements sync and the pytest suite nightly against the pinned Home Assistant (not hassfest, HACS or the coverage floor), plus, as advance warning, the suite alone against the newest test harness and an import of every module under the *latest* Home Assistant |
 
 Every `uses:` in these workflows names a commit SHA rather than a tag, so a
 weekly Renovate pull request bumping those SHAs (with their `# vX.Y.Z`
