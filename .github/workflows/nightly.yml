@@ -77,7 +77,7 @@ jobs:
     # failure is recorded rather than propagated.
     continue-on-error: true
     outputs:
-      result: ${{ steps.run.outcome }}
+      result: ${{ steps.newest.outcome == 'success' && steps.run.outcome || steps.newest.outcome }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -121,6 +121,37 @@ jobs:
         # a Home Assistant deprecation shows up here before it shows up as a
         # broken installation.
         run: pytest -q -ra
+
+      - name: Import under the newest Home Assistant
+        id: newest
+        # The harness pins one Home Assistant release and can trail the newest
+        # by months. It cannot load under any other release, so the newest one
+        # goes in its own venv and the integration's modules are only imported.
+        if: always()
+        run: |
+          venv="$RUNNER_TEMP/newest-homeassistant"
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --upgrade pip
+          "$venv/bin/pip" install --upgrade homeassistant -r requirements_component.txt
+          {
+            echo "### Newest Home Assistant (imports only)"
+            echo
+            "$venv/bin/pip" list --format=freeze | grep -iE '^homeassistant='
+          } >> "$GITHUB_STEP_SUMMARY"
+          "$venv/bin/python" - <<'PY'
+          import importlib
+          import pkgutil
+
+          import custom_components.sensi as package
+
+          names = [package.__name__] + [
+              module.name
+              for module in pkgutil.walk_packages(package.__path__, f"{package.__name__}.")
+          ]
+          for name in names:
+              importlib.import_module(name)
+          print(f"Imported {len(names)} modules")
+          PY
 
   report:
     name: report
@@ -172,13 +203,14 @@ jobs:
           # `cancelled`, or `skipped` or empty if it was stopped before the tests.
           if [ "$LATEST" != "success" ]; then
             latest_body=$(cat <<BODY
-          The nightly leg that runs the suite against the **latest** Home Assistant
-          and test harness did not pass. It never gates a pull request, and a failed
-          leg leaves the workflow run showing as passed, so this issue is the notice.
-          A result of \`failure\` is what the next upgrade of the pinned Home
-          Assistant will hit. Any other result means the leg did not finish its
-          tests: it ran past its time limit, was stopped by hand, or broke during
-          setup.
+          The nightly leg that runs the suite against the **latest** test harness,
+          and imports the integration under the newest Home Assistant, did not
+          pass. It never gates a pull request, and a failed leg leaves the workflow
+          run showing as passed, so this issue is the notice. A result of
+          \`failure\` is what a later upgrade of the pinned Home Assistant will
+          hit. Any other result means the leg did not finish:
+          it ran past its time limit, was stopped by hand, or broke during setup.
+          The run summary names both Home Assistant releases.
 
           - Latest-Home-Assistant leg: \`${LATEST:-not run}\`
           - Run: $RUN_URL

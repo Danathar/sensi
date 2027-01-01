@@ -3,7 +3,7 @@
 Where this repository stands right now. One screen, current state only — the
 history is in [`session-summary.md`](session-summary.md).
 
-**Updated:** 2026-12-01
+**Updated:** 2027-01-01
 
 ## State
 
@@ -34,7 +34,8 @@ findings that followed.
   skips fork pull requests, whose token cannot write labels.
 - `nightly.yml` runs `ruff`, requirements sync and the pytest suite daily (not
   hassfest, HACS or the coverage floor), plus a leg that runs the suite alone
-  against the *latest* Home Assistant as advance warning. A failure of either
+  against the newest test harness and imports every module under the *latest*
+  Home Assistant as advance warning. A failure of either
   leg opens a self-closing issue of that leg's own.
 - `ai-fix.yml` is **gone**: issue #110, removed by PR #118. Autonomous
   maintenance runs through Hive at ACMM L6 and through nothing else; there is

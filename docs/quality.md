@@ -96,8 +96,10 @@ Stating these plainly is part of the signal.
 
 `.github/workflows/nightly.yml` runs the four commands *Reproducing all of it
 locally* lists below — lint, format, the requirements-sync check and the suite —
-once a day, and separately runs the suite against the **latest** Home Assistant
-rather than the pinned one. Home Assistant ships monthly and deprecates
+once a day, and separately runs the suite against the **newest test harness**
+rather than the pinned one. The harness pins one Home Assistant release and can
+trail the newest by months, so that leg also imports every module under the
+**latest** Home Assistant in a venv of its own. The import check runs no tests. Home Assistant ships monthly and deprecates
 aggressively; that second leg is how an upcoming break arrives as a nightly
 notice instead of as a user's broken installation. It is informational and
 never gates a pull request. Because it is allowed to fail, the run stays green

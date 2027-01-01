@@ -513,7 +513,8 @@ def test_the_advance_warning_leg_is_read_from_its_step_not_its_job(
     latest = document["jobs"]["latest"]
 
     assert latest["continue-on-error"] is True
-    assert latest["outputs"]["result"] == "${{ steps.run.outcome }}"
+    assert "steps.run.outcome" in latest["outputs"]["result"]
+    assert "steps.newest.outcome" in latest["outputs"]["result"]
     assert _step()["env"]["LATEST"] == "${{ needs.latest.outputs.result }}"
     assert "steps.run.outcome" not in _step()["env"]["PINNED"]
 
