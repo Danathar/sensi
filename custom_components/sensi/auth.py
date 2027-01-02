@@ -120,14 +120,25 @@ async def _get_new_tokens(hass: HomeAssistant, refresh_token: str) -> any:
             f"Token refresh failed with status {response.status}"
         )
 
-    response_json = await response.json()
+    # A 200 can still carry a body that is not JSON (a proxy or maintenance
+    # page) or that breaks off part way. ValueError covers a JSON decode error;
+    # a wrong content type is an aiohttp.ClientError. None of them says
+    # anything about the refresh token, so this is a connection fault. The body
+    # is not logged or put in the message: it can hold tokens.
+    try:
+        response_json = await response.json()
+    except (TimeoutError, aiohttp.ClientError, ValueError) as err:
+        LOGGER.warning(
+            "Token endpoint reply could not be read (%s)", type(err).__name__
+        )
+        raise SensiConnectionError("Token endpoint reply could not be read") from err
 
     # A 200 is not proof the reply is complete. Without an access token there
     # is nothing to use and nothing worth saving, and saving it would replace
     # the stored credential with None although the exchange issued no
     # replacement - so the old token may still be good. Treat it as a passing
     # server fault: the store is untouched and Home Assistant retries.
-    if not response_json.get(KEY_ACCESS_TOKEN):
+    if not isinstance(response_json, dict) or not response_json.get(KEY_ACCESS_TOKEN):
         LOGGER.warning("Token endpoint reply had no access token")
         raise SensiConnectionError("Token endpoint reply had no access token")
 

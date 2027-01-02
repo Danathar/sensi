@@ -5,9 +5,13 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMockResponse,
+)
 
 from custom_components.sensi.auth import (
     CLIENT_SECRET2,
@@ -459,6 +463,62 @@ class TestIncompleteTokenReply:
         aioclient_mock.post(OAUTH_URL2, json={"error": "temporarily_unavailable"})
 
         with pytest.raises(SensiConnectionError):
+            await validate_refresh_token(hass, "token")
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "<html>Down for maintenance</html>",
+            '{"refresh_token": "cut_off_secret", ',
+            '["cut_off_secret"]',
+            "null",
+        ],
+        ids=["html", "truncated", "list", "null"],
+    )
+    async def test_unusable_reply_body_is_a_transient_failure(
+        self,
+        hass: HomeAssistant,
+        mock_auth_data,
+        aioclient_mock,
+        caplog: pytest.LogCaptureFixture,
+        body: str,
+    ) -> None:
+        """Not a JSON object: raise, save nothing, and do not log the body."""
+        aioclient_mock.post(OAUTH_URL2, text=body)
+
+        with (
+            patch(
+                "homeassistant.helpers.storage.Store.async_load",
+                return_value=mock_auth_data,
+            ),
+            patch("homeassistant.helpers.storage.Store.async_save") as mock_save,
+            pytest.raises(SensiConnectionError) as exc_info,
+        ):
+            await refresh_access_token(hass, _ENTRY_ID, "refresh_token_123")
+
+        mock_save.assert_not_called()
+        assert "cut_off_secret" not in str(exc_info.value)
+        assert "cut_off_secret" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            aiohttp.ContentTypeError(MagicMock(), ()),
+            aiohttp.ClientPayloadError("connection dropped"),
+            TimeoutError(),
+        ],
+        ids=["content-type", "payload", "timeout"],
+    )
+    async def test_failure_while_reading_the_reply_is_transient(
+        self, hass: HomeAssistant, aioclient_mock, error: Exception
+    ) -> None:
+        """The reply started with a 200, but its body could not be read."""
+        aioclient_mock.post(OAUTH_URL2, json={KEY_ACCESS_TOKEN: "new_access"})
+
+        with (
+            patch.object(AiohttpClientMockResponse, "json", side_effect=error),
+            pytest.raises(SensiConnectionError),
+        ):
             await validate_refresh_token(hass, "token")
 
     async def test_reply_without_refresh_token_keeps_the_sent_one(
