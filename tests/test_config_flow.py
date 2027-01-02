@@ -10,6 +10,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 import voluptuous as vol
 
 from custom_components.sensi.auth import (
+    OAUTH_URL2,
     STORE_PENDING,
     AuthenticationConfig,
     AuthenticationError,
@@ -143,6 +144,22 @@ class TestSensiFlowHandler:
         ) as mock_refresh:
             mock_refresh.side_effect = SensiConnectionError("Connection failed")
             result = await handler._try_login(config)  # noqa: SLF001
+
+        assert result.errors == {"base": "cannot_connect"}
+        assert result.config is None
+
+    @pytest.mark.asyncio
+    async def test_try_login_unreadable_reply(
+        self, hass: HomeAssistant, aioclient_mock
+    ):
+        """A 200 reply that is not JSON reads as a connection problem."""
+        handler = SensiFlowHandler()
+        handler.hass = hass
+        aioclient_mock.post(OAUTH_URL2, text="<html>Down for maintenance</html>")
+
+        result = await handler._try_login(  # noqa: SLF001
+            AuthenticationConfig(refresh_token="test_token")
+        )
 
         assert result.errors == {"base": "cannot_connect"}
         assert result.config is None
