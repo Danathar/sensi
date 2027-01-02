@@ -132,14 +132,14 @@ def _step(job: str, name: str) -> dict:
 
 
 def _pinned_names(requirements: Path) -> set[str]:
-    """Return the `==`-pinned distribution names in a requirements file."""
+    """Return the distribution names a requirements file constrains."""
 
     names = set()
     for line in requirements.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", "-")):
             continue
-        names.add(stripped.split("==")[0].strip())
+        names.add(re.split(r"[\s\[<>=!~;]", stripped, maxsplit=1)[0])
     return names
 
 
